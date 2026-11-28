@@ -27,29 +27,20 @@ internal static class ScrcpyWindow
 
     public static void StopMarkHotKey(IntPtr owner, int id) => UnregisterHotKey(owner, id);
 
-    public static bool TryReadCursor(out IntPtr window, out Point clientPoint, out Size clientSize, out string error)
+    public static bool TryReadPoint(Point desktopPoint, out IntPtr window, out Point clientPoint, out Size clientSize)
     {
-        window = GetForegroundWindow();
+        var cursor = new NativePoint { X = desktopPoint.X, Y = desktopPoint.Y };
+        window = GetAncestor(WindowFromPoint(cursor), RootWindow);
         clientPoint = Point.Empty;
         clientSize = Size.Empty;
-        error = "Chọn cửa sổ scrcpy rồi bấm lại phím ghi.";
-        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out var processId) == 0)
-            return false;
-
-        try
+        if (!IsScrcpy(window))
         {
-            using (var process = Process.GetProcessById((int)processId))
-            {
-                if (!process.ProcessName.Equals("scrcpy", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
+            window = GetForegroundWindow();
+            if (!IsScrcpy(window))
+                return false;
         }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
 
-        error = "Đặt chuột trong hình game rồi bấm lại phím ghi.";
-        if (!GetCursorPos(out var cursor) || GetAncestor(WindowFromPoint(cursor), RootWindow) != window ||
-            !GetClientRect(window, out var rect))
+        if (!GetClientRect(window, out var rect))
             return false;
         var origin = new NativePoint();
         if (!ClientToScreen(window, ref origin))
@@ -58,6 +49,19 @@ internal static class ScrcpyWindow
         clientSize = new Size(rect.Right - rect.Left, rect.Bottom - rect.Top);
         clientPoint = new Point(cursor.X - origin.X, cursor.Y - origin.Y);
         return new Rectangle(Point.Empty, clientSize).Contains(clientPoint);
+    }
+
+    private static bool IsScrcpy(IntPtr window)
+    {
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out var processId) == 0)
+            return false;
+        try
+        {
+            using (var process = Process.GetProcessById((int)processId))
+                return process.ProcessName.Equals("scrcpy", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -78,7 +82,6 @@ internal static class ScrcpyWindow
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out NativeRect rect);

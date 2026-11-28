@@ -41,6 +41,8 @@ internal sealed class TapWindow : Form
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 55, Padding = new Padding(10, 8, 10, 0),
         Text = "Đang tìm điện thoại qua ADB…", AutoEllipsis = true };
+    private readonly Label recordingStatus = new Label { Dock = DockStyle.Top, Height = 30,
+        Padding = new Padding(10, 4, 10, 0), Visible = false, ForeColor = Color.Firebrick };
     private readonly List<Point> points = new List<Point>();
     private Bitmap image;
     private Size pointsSize;
@@ -48,14 +50,16 @@ internal sealed class TapWindow : Form
     private IntPtr directWindow;
     private bool markF6Installed;
     private bool markAlternateInstalled;
+    private MouseClickCapture mouseCapture;
     private RecordingBadge recordingBadge;
+    private int receivedClicks;
     private CancellationTokenSource active;
     private string Device => devices.SelectedItem as string;
     private bool closing;
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử chạm qua ADB v3";
+        Text = "Hay Day - Kiểm thử chạm qua ADB v6";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -69,7 +73,7 @@ internal sealed class TapWindow : Form
         });
 
         var hint = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(10, 3, 10, 0),
-            Text = "Bật ghi, đưa chuột lên điểm trong scrcpy rồi bấm F6 hoặc Ctrl + Shift + M." };
+            Text = "Bật ghi rồi bấm chuột trái trong hình game ở cửa sổ scrcpy. Bộ đếm tăng sau mỗi điểm." };
         var side = new Panel { Dock = DockStyle.Right, Width = 210, Padding = new Padding(8, 0, 8, 0) };
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 43 };
         actions.Controls.AddRange(new Control[] { remove, clear });
@@ -78,12 +82,13 @@ internal sealed class TapWindow : Form
         Controls.Add(preview);
         Controls.Add(side);
         Controls.Add(status);
+        Controls.Add(recordingStatus);
         Controls.Add(hint);
         Controls.Add(top);
 
         Shown += async (sender, args) => await Run(Detect);
         detect.Click += async (sender, args) => await Run(Detect);
-        direct.CheckedChanged += (sender, args) => ChangeDirectRecording();
+        direct.CheckedChanged += async (sender, args) => await ChangeDirectRecording();
         capture.Click += async (sender, args) => await Run(CaptureScreen);
         tap.Click += async (sender, args) => await Run(token => Replay(new[] { points[list.SelectedIndex] }, token));
         play.Click += async (sender, args) => await Run(token => Replay(points.ToArray(), token));
@@ -116,6 +121,8 @@ internal sealed class TapWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == MouseClickCapture.RawInputMessage)
+            mouseCapture?.ReadRawMouse(message.LParam);
         if (message.Msg == ScrcpyWindow.HotKeyMessage)
         {
             var id = message.WParam.ToInt32();
@@ -129,107 +136,135 @@ internal sealed class TapWindow : Form
         base.WndProc(ref message);
     }
 
-    private void ChangeDirectRecording()
+    private async Task ChangeDirectRecording()
     {
-        if (direct.Checked)
+        if (!direct.Checked)
         {
-            markF6Installed = ScrcpyWindow.StartMarkHotKey(Handle, ScrcpyWindow.MarkF6);
-            markAlternateInstalled = ScrcpyWindow.StartMarkHotKey(Handle, ScrcpyWindow.MarkAlternate);
-            if (!markF6Installed && !markAlternateInstalled)
-            {
-                direct.Checked = false;
-                status.Text = "Không đăng ký được phím ghi. Thoát công cụ ghi khác rồi thử lại hoặc chọn Chụp màn hình.";
-                return;
-            }
-
-            UpdateRecordingBadge();
-            status.Text = "Chọn scrcpy, đặt chuột lên điểm cần ghi rồi bấm phím hiện trên bảng ĐANG GHI.";
-        }
-        else
-        {
+            var wasRecording = mouseCapture != null;
             ReleaseDirectRecording();
             direct.Text = "Bật ghi";
-            status.Text = "Đã tắt ghi. Các điểm đã ghi vẫn sẵn sàng để chạy.";
+            if (wasRecording)
+                status.Text = "Đã tắt ghi. Các điểm đã ghi vẫn sẵn sàng để chạy.";
+            return;
         }
+
+        if (Device == null)
+        {
+            direct.Checked = false;
+            status.Text = "Chưa có điện thoại ADB. Kết nối scrcpy rồi bấm Tìm điện thoại.";
+            return;
+        }
+
+        direct.Text = "Đang chuẩn bị ghi…";
+        status.Text = "Đang lấy kích thước màn hình qua ADB…";
+        await Run(async token => {
+            var frame = await CaptureBitmap(Device, token);
+            if (closing || token.IsCancellationRequested)
+            {
+                frame.Dispose();
+                token.ThrowIfCancellationRequested();
+                return;
+            }
+            if (points.Count > 0 && frame.Size != pointsSize)
+            {
+                frame.Dispose();
+                throw new InvalidOperationException("Màn hình điện thoại đã đổi hướng hoặc kích thước. Xóa các điểm cũ trước.");
+            }
+
+            directSize = frame.Size;
+            ReplaceImage(frame);
+            receivedClicks = 0;
+            mouseCapture = new MouseClickCapture(this, OnMouseClick);
+            markF6Installed = ScrcpyWindow.StartMarkHotKey(Handle, ScrcpyWindow.MarkF6);
+            markAlternateInstalled = ScrcpyWindow.StartMarkHotKey(Handle, ScrcpyWindow.MarkAlternate);
+            UpdateRecordingBadge();
+            status.Text = "Đang ghi. Bấm chuột trái trong hình game ở cửa sổ scrcpy.";
+        });
+
+        if (!closing && mouseCapture == null)
+            direct.Checked = false;
     }
 
     private void ReleaseDirectRecording()
     {
+        mouseCapture?.Dispose();
+        mouseCapture = null;
         if (markF6Installed)
             ScrcpyWindow.StopMarkHotKey(Handle, ScrcpyWindow.MarkF6);
         if (markAlternateInstalled)
             ScrcpyWindow.StopMarkHotKey(Handle, ScrcpyWindow.MarkAlternate);
         markF6Installed = markAlternateInstalled = false;
         recordingBadge?.Hide();
+        recordingStatus.Visible = false;
         directWindow = IntPtr.Zero;
         directSize = Size.Empty;
     }
 
     private void UpdateRecordingBadge(string detail = null)
     {
-        if (closing || (!markF6Installed && !markAlternateInstalled))
+        if (closing || mouseCapture == null)
             return;
-        var keys = markF6Installed
-            ? (markAlternateInstalled ? "F6 hoặc Ctrl + Shift + M" : "F6")
-            : "Ctrl + Shift + M";
-        direct.Text = "Tắt ghi (" + points.Count + " điểm)";
+        direct.Text = "Tắt ghi";
+        var counter = "Đã nhận " + receivedClicks + " cú bấm chuột · Đã lưu " + points.Count + " điểm";
+        recordingStatus.Text = counter;
+        recordingStatus.Visible = true;
         if (recordingBadge == null)
             recordingBadge = new RecordingBadge();
-        recordingBadge.Display(points.Count, detail ?? keys + " để đánh dấu điểm trong scrcpy.");
+        recordingBadge.Display(points.Count, detail ?? "Đã nhận " + receivedClicks + " cú bấm chuột.");
     }
 
-    private async void MarkFromScrcpy(string key)
+    private void OnMouseClick(Point desktopPoint)
     {
-        if (active != null || Device == null || closing)
+        if (active != null || mouseCapture == null || closing)
             return;
-        if (!ScrcpyWindow.TryReadCursor(out var window, out var cursor, out var windowSize, out var error))
+        receivedClicks++;
+        if (!RecordMouseClick(desktopPoint))
         {
-            status.Text = error;
-            UpdateRecordingBadge(error);
-            return;
+            status.Text = "Đã nhận chuột. Bấm trong vùng hình của cửa sổ scrcpy để lưu điểm.";
+            UpdateRecordingBadge(status.Text);
         }
+    }
+
+    private void MarkFromScrcpy(string key)
+    {
+        if (active != null || mouseCapture == null || closing)
+            return;
+        if (!RecordMouseClick(Cursor.Position))
+        {
+            status.Text = "Đã nhận " + key + ". Đặt chuột trong hình game rồi thử lại.";
+            UpdateRecordingBadge(status.Text);
+        }
+    }
+
+    private bool RecordMouseClick(Point desktopPoint)
+    {
+        if (active != null || mouseCapture == null || closing)
+            return false;
+        if (!ScrcpyWindow.TryReadPoint(desktopPoint, out var window, out var cursor, out var windowSize))
+            return false;
         if (directWindow != IntPtr.Zero && directWindow != window)
         {
             status.Text = "Cửa sổ scrcpy đã đổi. Tắt rồi bật ghi lại.";
             UpdateRecordingBadge(status.Text);
-            return;
+            return true;
         }
 
-        await Run(async token => {
-            if (directSize.IsEmpty)
-            {
-                status.Text = "Đang đo kích thước màn hình qua ADB…";
-                UpdateRecordingBadge("Đã nhận " + key + ". Đang đo màn hình qua ADB…");
-                var frame = await CaptureBitmap(Device, token);
-                if (closing) { frame.Dispose(); return; }
-                if (points.Count > 0 && frame.Size != pointsSize)
-                {
-                    frame.Dispose();
-                    throw new InvalidOperationException("Màn hình điện thoại đã đổi hướng hoặc kích thước. Xóa các điểm cũ trước.");
-                }
-
-                if (!ScreenCoordinates.FromScrcpy(cursor, windowSize, frame.Size).HasValue)
-                {
-                    frame.Dispose();
-                    throw new InvalidOperationException("Cửa sổ và màn hình điện thoại khác hướng, hoặc chuột đang ở ngoài hình game.");
-                }
-
-                directSize = frame.Size;
-                directWindow = window;
-                ReplaceImage(frame);
-            }
-
-            var point = ScreenCoordinates.FromScrcpy(cursor, windowSize, directSize);
-            if (!point.HasValue)
-                throw new InvalidOperationException("Điểm nằm ngoài hình game hoặc hướng màn hình đã đổi.");
-            AddPoint(point.Value, directSize);
-        }, showRecordingError: true);
+        var point = ScreenCoordinates.FromScrcpy(cursor, windowSize, directSize);
+        if (!point.HasValue)
+        {
+            status.Text = "Điểm nằm ngoài hình game hoặc hướng màn hình đã đổi.";
+            UpdateRecordingBadge(status.Text);
+            return true;
+        }
+        directWindow = window;
+        AddPoint(point.Value, directSize);
+        return true;
     }
 
     private static Button ButtonFor(string text) =>
         new Button { Text = text, AutoSize = true, Padding = new Padding(4, 0, 4, 0) };
 
-    private async Task Run(Func<CancellationToken, Task> action, bool showRecordingError = false)
+    private async Task Run(Func<CancellationToken, Task> action)
     {
         if (active != null)
             return;
@@ -240,19 +275,11 @@ internal sealed class TapWindow : Form
             try { await action(operation.Token); }
             catch (OperationCanceledException)
             {
-                if (!closing)
-                {
-                    status.Text = "Đã dừng.";
-                    if (showRecordingError) UpdateRecordingBadge();
-                }
+                if (!closing) status.Text = "Đã dừng.";
             }
             catch (Exception error)
             {
-                if (!closing)
-                {
-                    status.Text = error.Message;
-                    if (showRecordingError) UpdateRecordingBadge(error.Message);
-                }
+                if (!closing) status.Text = error.Message;
             }
             finally
             {
@@ -384,8 +411,6 @@ internal sealed class TapWindow : Form
     {
         points.Clear();
         pointsSize = Size.Empty;
-        directWindow = IntPtr.Zero;
-        directSize = Size.Empty;
         RefreshPoints();
     }
 
@@ -401,7 +426,8 @@ internal sealed class TapWindow : Form
         var idle = active == null;
         var ready = idle && Device != null;
         devices.Enabled = detect.Enabled = delay.Enabled = idle;
-        capture.Enabled = direct.Enabled = ready;
+        direct.Enabled = idle;
+        capture.Enabled = ready;
         play.Enabled = ready && points.Count > 0;
         clear.Enabled = idle && points.Count > 0;
         tap.Enabled = ready && list.SelectedIndex >= 0;
