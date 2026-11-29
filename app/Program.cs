@@ -74,6 +74,8 @@ internal sealed class TapWindow : Form
     private bool selling;
     private IntPtr saleWindowCandidate;
     private int fastSaleChecks;
+    private int saleFrameMisses;
+    private bool shortenSaleProbe;
     private Size recordingSize;
     private Size directSize;
     private IntPtr directWindow;
@@ -93,7 +95,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v29";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v30";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -548,6 +550,8 @@ internal sealed class TapWindow : Form
             var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
                 .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
             var nearbyView = new ShopSnapshot(screen, nearby, normal, normalPixels);
+            if (quickOnly)
+                return WheatSaleBatch.ConfirmsAction(nearbyView, previousSlot) ? nearbyView : null;
             if ((nearbyView.GridComplete || nearby.Any(slot => slot.State == searchingFor)) &&
                 ConfirmsPreviousSlot(nearby, previousSlot, collecting)) return nearbyView;
         }
@@ -648,6 +652,8 @@ internal sealed class TapWindow : Form
     {
         selling = true;
         fastSaleChecks = 0;
+        saleFrameMisses = 0;
+        shortenSaleProbe = false;
         var windowState = WindowState;
         var minimizedForSale = false;
         var elapsed = Stopwatch.StartNew();
@@ -673,8 +679,8 @@ internal sealed class TapWindow : Form
                 status.Text = status.Text.TrimEnd() + " " + elapsed.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây.";
                 if (fastSaleChecks > 0)
                     status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
-                else
-                    status.Text += " Dùng ảnh ADB.";
+                if (saleFrameMisses > 0) status.Text += " Chuyển sang ảnh ADB " + saleFrameMisses + " lần.";
+                else if (fastSaleChecks == 0) status.Text += " Dùng ảnh ADB.";
             }
         }
         finally
@@ -690,25 +696,32 @@ internal sealed class TapWindow : Form
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
         Func<T, bool> confirmed, CancellationToken token, int maxAttempts = 6) where T : class
     {
-        if (saleScreen == null) return null;
-        if (saleScreen.PhoneSize == expectedSize)
+        var source = saleScreen;
+        if (source == null) return null;
+        if (source.PhoneSize != expectedSize)
         {
-            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            saleScreen = null;
+            return null;
+        }
+
+        var attempts = shortenSaleProbe ? Math.Min(4, maxAttempts) : maxAttempts;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            await Task.Delay(attempt == 0 ? 20 : 50, token);
+            using (var frame = source.TryCapture())
             {
-                await Task.Delay(attempt == 0 ? 20 : 50, token);
-                using (var frame = saleScreen.TryCapture())
-                {
-                    if (frame == null) break;
-                    var result = await read(frame);
-                    if (result == null || !confirmed(result)) continue;
-                    fastSaleChecks++;
-                    return result;
-                }
+                if (frame == null) break;
+                var result = await read(frame);
+                if (result == null || !confirmed(result)) continue;
+                shortenSaleProbe = false;
+                fastSaleChecks++;
+                return result;
             }
         }
 
-        // Keep subsequent checks on ADB once the scrcpy feed cannot confirm a transition.
-        saleScreen = null;
+        // The current transition needs an ADB frame. The verified scrcpy window can be used again on the next transition.
+        shortenSaleProbe = true;
+        saleFrameMisses++;
         return null;
     }
 
@@ -877,8 +890,8 @@ internal sealed class TapWindow : Form
         CancellationToken token)
     {
         var targetState = slot.State == ShopSlotState.Sold ? ShopSlotState.Sold : ShopSlotState.Empty;
-        if (saleScreen != null)
-            return await TryReadSaleShop(size, slot, snapshot => WheatSaleBatch.ConfirmsAction(snapshot, slot), token, targetState);
+        var fast = await TryReadSaleShop(size, slot, snapshot => WheatSaleBatch.ConfirmsAction(snapshot, slot), token, targetState);
+        if (fast != null) return fast;
         if (captured == null) return null;
         return await ScanShop(serial, slot, token, searchingFor: targetState, captured: captured);
     }
@@ -968,11 +981,13 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false)
     {
-        if (afterAdjustment) saleScreen = null;
-        var fastPanel = await TryReadSaleScreen(expectedSize,
-            async frame => (await InspectSalePanel(frame, token, expectedSize)).Panel,
-            panel => !requireWheat || panel.WheatSelected, token);
-        if (fastPanel != null) return (fastPanel, expectedSize);
+        if (!afterAdjustment)
+        {
+            var fastPanel = await TryReadSaleScreen(expectedSize,
+                async frame => (await InspectSalePanel(frame, token, expectedSize)).Panel,
+                panel => !requireWheat || panel.WheatSelected, token);
+            if (fastPanel != null) return (fastPanel, expectedSize);
+        }
 
         var checks = afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
