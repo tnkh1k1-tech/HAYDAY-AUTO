@@ -9,19 +9,19 @@ internal sealed class WheatSalePanel
     internal WheatSaleDetector.Transform Layout { get; set; }
     public Point Publish { get; set; }
     public Point QuantityPlus { get; set; }
-    public Point PricePlus { get; set; }
+    public Point PriceMinus { get; set; }
     public Point LowerPrice { get; set; }
     public Point? WheatItem { get; set; }
     public bool WheatSelected { get; set; }
     public bool QuantityTen { get; set; }
-    public bool PriceTen { get; set; }
+    public bool PriceOne { get; set; }
     public bool CanIncreaseQuantity { get; set; }
-    public bool CanIncreasePrice { get; set; }
+    public bool CanDecreasePrice { get; set; }
     public bool CanLowerPrice { get; set; }
     public bool PublishEnabled { get; set; }
     public bool HasReadableQuantity => QuantityTen || CanIncreaseQuantity;
-    public bool NeedsPriceVerification => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity && !PriceTen;
-    public bool CanPublish => PublishEnabled && WheatSelected && QuantityTen && PriceTen && !CanIncreaseQuantity;
+    public bool NeedsPriceVerification => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity && !PriceOne;
+    public bool CanPublish => PublishEnabled && WheatSelected && QuantityTen && PriceOne && !CanIncreaseQuantity;
 }
 
 internal static partial class WheatSaleDetector
@@ -70,15 +70,14 @@ internal static partial class WheatSaleDetector
             Layout = layout,
             Publish = layout.At(581, 449),
             QuantityPlus = layout.At(661, 137),
-            PricePlus = layout.At(662, 212),
+            PriceMinus = layout.At(506, 212),
             LowerPrice = layout.At(547, 257),
             WheatSelected = selected,
             QuantityTen = selected && frame.Match(layout, QuantityTen, 0, 0, out _,
                 new Rectangle(527, 124, 7, 22), new Rectangle(583, 123, 6, 19), minimumScore: .92) >= .92,
-            PriceTen = selected && frame.Match(layout, PriceTen, 0, 0, out _,
-                new Rectangle(546, 201, 24, 25), new Rectangle(602, 201, 6, 18), minimumScore: .92) >= .92,
+            PriceOne = selected && frame.IsPriceOne(layout),
             CanIncreaseQuantity = frame.IsGoldButton(layout, 661, 137),
-            CanIncreasePrice = frame.IsGoldButton(layout, 662, 212),
+            CanDecreasePrice = frame.IsGoldButton(layout, 506, 212),
             CanLowerPrice = frame.IsGoldButton(layout, 547, 257),
             PublishEnabled = frame.IsGoldButton(layout, 581, 450),
             WheatItem = selected ? (Point?)null : FindWheatItem(frame, layout)
@@ -193,8 +192,6 @@ internal static partial class WheatSaleDetector
         private const byte Gray = 8;
         private readonly int width, height;
         private readonly byte[] colors;
-        private static readonly Rectangle ZeroLeftStroke = new Rectangle(588, 210, 3, 8);
-        private static readonly Rectangle ZeroRightStroke = new Rectangle(596, 210, 3, 8);
 
         public SaleFrame(byte[] rgb, int width, int height)
         {
@@ -220,6 +217,15 @@ internal static partial class WheatSaleDetector
 
         public bool IsGoldButton(Transform map, int x, int y) => HasButtonColor(map, x, y, Gold);
 
+        public bool IsPriceOne(Transform map)
+        {
+            var before = new Rectangle(546, 201, 41, 26);
+            var after = new Rectangle(601, 201, 7, 19);
+            bool Matches(int x) => Match(map, PriceOne, x, 0, out _, before, after, minimumScore: .91,
+                beforeInkLimit: .03) >= .91;
+            return Matches(0) || Matches(-4) || Matches(4);
+        }
+
         private bool HasButtonColor(Transform map, int x, int y, byte color)
         {
             var hits = 0;
@@ -230,7 +236,8 @@ internal static partial class WheatSaleDetector
         }
 
         public double Match(Transform map, Shape shape, int x, int y, out int shiftY,
-            Rectangle before = default, Rectangle after = default, double minimumScore = 0)
+            Rectangle before = default, Rectangle after = default, double minimumScore = 0,
+            double beforeInkLimit = .08)
         {
             var best = 0.0;
             shiftY = 0;
@@ -243,20 +250,12 @@ internal static partial class WheatSaleDetector
                 if (foreground < 0 || .55 * foreground + .45 + 1e-9 < Math.Max(best, minimumScore)) continue;
                 var score = .55 * foreground + .45 * Fraction(map, shape.Background, x + dx, y + dy, color, false);
                 if (score < minimumScore) continue;
-                if (score <= best || (!before.IsEmpty && InkFraction(map, before, x + dx, y + dy) > .08) ||
+                if (score <= best || (!before.IsEmpty && InkFraction(map, before, x + dx, y + dy) > beforeInkLimit) ||
                     (!after.IsEmpty && InkFraction(map, after, x + dx, y + dy) > .19)) continue;
-                if (shape == PriceTen && !HasZeroStrokes(map, x + dx, y + dy)) continue;
                 best = score;
                 shiftY = dy;
             }
             return best;
-        }
-
-        private bool HasZeroStrokes(Transform map, int dx, int dy)
-        {
-            var left = InkFraction(map, ZeroLeftStroke, dx, dy);
-            var right = InkFraction(map, ZeroRightStroke, dx, dy);
-            return Math.Min(left, right) <= .125 && left + right <= .55;
         }
 
         private double InkFraction(Transform map, Rectangle area, int dx, int dy)

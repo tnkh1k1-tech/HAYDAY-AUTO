@@ -8,7 +8,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
 3. Kiểm tra `adb devices -l` và kết nối scrcpy với điện thoại.
 
-Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 10 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
+Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
 ## Lưu và dùng lại bản ghi
 
@@ -26,10 +26,11 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 - Mở quầy tiếng Việt rồi bấm **Quét quầy** để xem số ô nhận diện được thuộc mỗi trạng thái. Kết quả hiển thị ảnh ADB và khoanh xanh những ô trống nhận diện được.
 - Bấm **Mở ô trống** để quét ảnh mới và bấm một ô có dấu hiệu **Tạo mặt hàng mới**. Sau đó chọn hàng, số lượng và giá trong game.
-- Chọn **Số lượt** từ 1 đến 20 rồi bấm **Bán 10 lúa · 10 xu**. Mặc định là 10 lượt. Với ô **Đã bán**, tool thu tiền rồi đăng lúa ngay vào ô vừa trống. Với ô trống sẵn, tool đăng lúa trực tiếp. Mỗi lô đăng thành công tính một lượt. Khi còn thiếu lượt, tool kéo ngang tìm thêm ô. Nếu màn hình đặt giá đang mở, tool xử lý lô đó trước. Tool chỉ bấm **Đưa ra bán** sau khi xác nhận **Lúa mì**, số lượng **10** và giá **10 xu**.
-- **Bán đến khi đầy** dùng cùng cách thu tiền và đăng lại từng ô như **Bán 10 lúa · 10 xu**. Tool xử lý khung đang thấy trước rồi duyệt các cột còn lại đến khi hết ô phù hợp. Dòng trạng thái hiển thị số ô đã thu tiền và số lô đã đăng. Bấm **Dừng** để kết thúc lượt.
+- Chọn **Số lượt** từ 1 đến 20 rồi bấm **Bán 10 lúa · 1 xu**. Mặc định là 10 lượt. Với ô **Đã bán**, tool thu tiền rồi đăng lúa ngay vào ô vừa trống. Với ô trống sẵn, tool đăng lúa trực tiếp. Mỗi lô đăng thành công tính một lượt. Khi còn thiếu lượt, tool kéo ngang tìm thêm ô. Nếu màn hình đặt giá đang mở, tool xử lý lô đó trước. Tool chỉ bấm **Đưa ra bán** sau khi xác nhận **Lúa mì**, số lượng **10** và giá **1 xu**.
+- **Bán đến khi đầy** dùng cùng cách thu tiền và đăng lại từng ô như **Bán 10 lúa · 1 xu**. Tool xử lý khung đang thấy trước rồi duyệt các cột còn lại đến khi hết ô phù hợp. Dòng trạng thái hiển thị số ô đã thu tiền và số lô đã đăng. Bấm **Dừng** để kết thúc lượt.
 - Tool gửi thao tác thu tiền, mở ô, chọn lúa và đăng bán qua ADB. Khi đọc được ảnh từ scrcpy, tool thử dùng chung một phiên ADB cho các cú bấm. Tool có thể tạm thu nhỏ cửa sổ điều khiển nếu hai cửa sổ chồng lên nhau. Nếu ảnh chưa xác nhận được thao tác hoặc cửa sổ bị che, tool chụp lại qua ADB. Bấm **Ctrl + Alt + R** để dừng lượt bán. Tool mở lại cửa sổ điều khiển sau khi chạy và hiển thị thời gian cùng số lần xác nhận qua scrcpy nếu đã dùng.
 - Sau khi bán, rê chuột vào dòng kết quả để xem thời gian kiểm tra đầu lượt, thời gian kéo ngang và thời gian từng lô. Tool ưu tiên đọc các ô từ scrcpy khi quầy đã dừng trượt. Nếu Android hỗ trợ dịch vụ chạm trực tiếp thì phiên ADB dùng dịch vụ đó.
+- Mỗi lần bấm nút bán, tool ghi diễn biến và thời gian từng bước vào `%LOCALAPPDATA%\HayDay-Adb-Test\sale-latest.log`. File chứa lượt gần nhất. Mở từ PowerShell bằng `Get-Content "$env:LOCALAPPDATA\HayDay-Adb-Test\sale-latest.log" -Encoding UTF8`.
 
 ## Mẫu bán hàng
 
@@ -45,6 +46,6 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 1. Trong game, bấm một ô lúa chín để hiện lưỡi liềm. Trong **Công cụ**, chọn **Mẫu lưỡi liềm** rồi bấm giữa lưỡi liềm trên ảnh xem trước.
 2. Quay về khung ruộng thấy quầy ven đường của mình. Chọn **Mẫu quầy** rồi bấm giữa quầy trên ảnh xem trước. Chụp mẫu khi hình sáng rõ và các mẫu ở xa mép ảnh.
-3. Giữ một cửa sổ scrcpy ngang và bấm **Bot cào rồi bán**. Bot dò cụm lúa chín trong ảnh hiện tại, kéo lưỡi liềm, xác nhận vùng lúa đã đổi rồi tìm quầy. Sau khi xác nhận đã mở quầy, bot bán **10 lúa · 10 xu** theo **Số lượt** đã chọn.
+3. Giữ một cửa sổ scrcpy ngang và bấm **Bot cào rồi bán**. Bot dò cụm lúa chín trong ảnh hiện tại, kéo lưỡi liềm, xác nhận vùng lúa đã đổi rồi tìm quầy. Sau khi xác nhận đã mở quầy, bot bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
 
 Khung ruộng có thể thay đổi giữa các lần chạy. Bot chỉ xử lý phần đang nhìn thấy và cần thấy quầy trong khung để chuyển sang bán. Nếu mẫu bị che, khung thay đổi giữa thao tác hoặc ảnh chưa đủ rõ, bot dừng ở bước chưa xác nhận. Có thể dừng bằng **Ctrl + Alt + R**.
