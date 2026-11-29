@@ -95,7 +95,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v30";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v31";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -908,6 +908,10 @@ internal sealed class TapWindow : Form
                 WheatSaleDetector.ScanWidth, token);
             screen = await WaitForSalePanel(serial, screen.Size, token, selected, requireWheat: true);
         }
+        else if (!screen.Panel.CanPublish)
+        {
+            screen = await WaitForSalePanel(serial, screen.Size, token, requireWheat: true, adbOnly: true);
+        }
         RequireWheat(screen.Panel);
 
         status.Text = prefix + "Đang kiểm tra số lượng 10 lúa…";
@@ -918,7 +922,7 @@ internal sealed class TapWindow : Form
             RequireWheat(screen.Panel);
         }
         if (!screen.Panel.QuantityTen)
-            throw new InvalidOperationException("Chưa xác nhận được đủ 10 lúa. Anh kiểm tra số lượng trên điện thoại.");
+            throw new InvalidOperationException("Ảnh ADB chưa xác nhận được 10 lúa. Anh xem số lượng trong ô đang mở.");
 
         status.Text = prefix + "Đang kiểm tra giá 10 xu…";
         if (!screen.Panel.PriceTen && screen.Panel.CanLowerPrice)
@@ -969,26 +973,29 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
-        Size? phoneSize = null)
+        Size? phoneSize = null, bool useLayoutHint = true)
     {
         var size = phoneSize ?? frame.Size;
-        var layoutHint = size == lastSalePanel.Size ? lastSalePanel.Panel : null;
+        var layoutHint = useLayoutHint && size == lastSalePanel.Size ? lastSalePanel.Panel : null;
         var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
-        CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false)
+        CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
+        bool adbOnly = false)
     {
-        if (!afterAdjustment)
+        if (!afterAdjustment && !adbOnly)
         {
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize)).Panel,
-                panel => !requireWheat || panel.WheatSelected, token);
+                panel => !requireWheat || panel.CanPublish, token);
             if (fastPanel != null) return (fastPanel, expectedSize);
         }
 
+        var needsQuantity = requireWheat || afterAdjustment;
+        var uncertainReads = 0;
         var checks = afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
         {
@@ -1005,11 +1012,19 @@ internal sealed class TapWindow : Form
                 captured = null;
                 if (frame.Size != expectedSize)
                     throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
-                var screen = await InspectSalePanel(frame, token);
-                if (screen.Panel != null && (!requireWheat || screen.Panel.WheatSelected)) return screen;
+                var screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
+                if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
+                if (!needsQuantity || screen.Panel.HasReadableQuantity) return screen;
+
+                // The item title can settle before its numeric label. Check another ADB frame before stopping.
+                if (++uncertainReads == 2 || attempt == checks - 1)
+                {
+                    if (!closing) ReplaceImage(new Bitmap(frame));
+                    throw new InvalidOperationException("Ảnh ADB chưa xác nhận được 10 lúa. Anh xem số lượng trong ô đang mở.");
+                }
             }
         }
-        throw new InvalidOperationException(requireWheat
+        throw new InvalidOperationException(needsQuantity
             ? "Đã bấm chọn Lúa mì nhưng chưa xác nhận được mặt hàng trên màn hình đặt giá."
             : "Chưa nhận diện được màn hình đặt hàng bán. Anh kiểm tra quầy trong scrcpy.");
     }
