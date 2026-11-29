@@ -83,7 +83,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v17";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v18";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -475,12 +475,19 @@ internal sealed class TapWindow : Form
         const int width = ShopSlotDetector.ScanWidth;
         var normal = new Size(width, ScanHeight(frame.Size, width));
         var normalPixels = ShopImageResampler.Resize(pixels, frame.Size, normal, token);
-        var slots = ShopSlotDetector.Find(normalPixels,
-            normal.Width, normal.Height, token, previousSlot);
-
         var collecting = searchingFor == ShopSlotState.Sold;
-        var confirmable = previousSlot == null || slots.Any(slot => ShopSlotDetector.IsSameSlot(previousSlot, slot) &&
-            (collecting ? slot.State == ShopSlotState.Empty : slot.State != ShopSlotState.Empty));
+        if (!showPreview && previousSlot != null)
+        {
+            var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
+                .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
+            if (nearby.Any(slot => slot.State == searchingFor) && ConfirmsPreviousSlot(nearby, previousSlot, collecting))
+                return new ShopSnapshot(frame.Size, nearby, normal, normalPixels);
+        }
+
+        var slots = ShopSlotDetector.Find(normalPixels, normal.Width, normal.Height, token, previousSlot)
+            .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
+
+        var confirmable = previousSlot == null || ConfirmsPreviousSlot(slots, previousSlot, collecting);
         var found = slots.Count(slot => slot.State == searchingFor);
         if (!showPreview && confirmable && found >= (collecting ? 1 : 2))
             return new ShopSnapshot(frame.Size, slots, normal, normalPixels);
@@ -491,9 +498,15 @@ internal sealed class TapWindow : Form
         var extra = ShopSlotDetector.Find(
             ShopImageResampler.Resize(pixels, frame.Size, detail, token),
             detail.Width, detail.Height, token, detailAnchor);
-        var combined = ShopSlotDetector.Combine(slots, extra.Select(slot => ShopSlotDetector.Rescale(slot, detail, normal)));
+        var combined = ShopSlotDetector.Combine(slots, extra
+            .Select(slot => ShopSlotDetector.Rescale(slot, detail, normal))
+            .Where(slot => ShopSlotDetector.CanTouch(slot, normal)));
         return new ShopSnapshot(frame.Size, combined, normal, normalPixels);
     }
+
+    private static bool ConfirmsPreviousSlot(ShopSlot[] slots, ShopSlot previous, bool collecting) =>
+        slots.Any(slot => ShopSlotDetector.IsSameSlot(previous, slot) &&
+            (collecting ? slot.State == ShopSlotState.Empty : slot.State != ShopSlotState.Empty));
 
     private static byte[] ReadBgra(Bitmap frame, CancellationToken token)
     {
@@ -578,10 +591,10 @@ internal sealed class TapWindow : Form
         status.Text = "Đang tìm ô đã bán trong quầy…";
         try
         {
-            await ShopSweep.Run(
+            var end = await ShopSweep.Run(
                 ct => ScanShop(serial, null, ct, searchingFor: ShopSlotState.Sold),
                 Move,
-                ct => {
+                (initial, ct) => {
                     var priorCount = collected;
                     return WheatSaleBatch.Collect(
                         (previous, stepToken) => ScanShop(serial, previous, stepToken, searchingFor: ShopSlotState.Sold),
@@ -590,19 +603,20 @@ internal sealed class TapWindow : Form
                             return TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, stepToken);
                         },
                         count => collected = priorCount + count,
-                        ct);
+                        ct, initial);
                 },
                 token);
 
             await ShopSweep.RunBackwards(
+                end,
                 Move,
-                ct => {
+                (initial, ct) => {
                     var priorCount = confirmed;
                     return WheatSaleBatch.Run(
                         (previous, stepToken) => ScanShop(serial, previous, stepToken),
                         (slot, size, stepToken) => SellShopSlot(serial, slot, size, Progress(), stepToken),
                         count => confirmed = priorCount + count,
-                        ct);
+                        ct, initial);
                 },
                 token);
             if (!closing) status.Text = Progress() + "Đã hoàn tất lượt quét quầy.";

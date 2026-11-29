@@ -6,9 +6,9 @@ using System.Threading.Tasks;
 
 internal static class ShopSweep
 {
-    public static async Task Run(Func<CancellationToken, Task<ShopSnapshot>> scan,
+    public static async Task<ShopSnapshot> Run(Func<CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
+        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
     {
         var current = await scan(token);
         while (true)
@@ -18,22 +18,25 @@ internal static class ShopSweep
             if (previous == null) break;
             current = previous;
         }
-        await ProcessViews(move, fillView, revealRight: true, token);
+        return await ProcessViews(current, move, fillView, revealRight: true, token);
     }
 
-    public static Task RunBackwards(Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token) =>
-        ProcessViews(move, fillView, revealRight: false, token);
+    public static Task<ShopSnapshot> RunBackwards(ShopSnapshot start,
+        Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
+        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token) =>
+        ProcessViews(start, move, fillView, revealRight: false, token);
 
-    private static async Task ProcessViews(Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<CancellationToken, Task<ShopSnapshot>> fillView, bool revealRight, CancellationToken token)
+    private static async Task<ShopSnapshot> ProcessViews(ShopSnapshot current,
+        Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
+        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, bool revealRight, CancellationToken token)
     {
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var current = await fillView(token);
+            current = await fillView(current, token);
             var next = await move(current, revealRight, token);
-            if (next == null) return;
+            if (next == null) return current;
+            current = next;
         }
     }
 
@@ -53,7 +56,7 @@ internal static class ShopSweep
         if (topY > .55 * screen.Height) topY -= (int)Math.Round(row);
 
         var middle = screen.Width / 2;
-        var halfDistance = (int)Math.Round(column * (retry ? .75 : .46));
+        var halfDistance = (int)Math.Round(column * (retry ? 1.02 : .82));
         var y = topY + (int)Math.Round(row * .19);
         var direction = revealRight ? 1 : -1;
         from = new Point(middle + direction * halfDistance, y);

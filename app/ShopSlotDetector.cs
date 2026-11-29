@@ -41,19 +41,37 @@ internal static partial class ShopSlotDetector
         return matches.OrderBy(slot => slot.Center.Y).ThenBy(slot => slot.Center.X).ToArray();
     }
 
-    public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token, ShopSlot previousSlot = null)
+    public static bool CanTouch(ShopSlot slot, Size screen)
     {
-        var empty = FindMatches(EmptyLabel, rgb, width, height, Array.Empty<ShopSlot>(), token);
-        var wheat = FindMatches(WheatIcon, rgb, width, height, Array.Empty<ShopSlot>(), token)
+        var column = 162 * slot.Scale;
+        var row = 177 * slot.Scale;
+        var halfway = screen.Height * .52;
+        var distanceToRow = Math.Abs(Math.Abs(slot.Center.Y - halfway) - row / 2);
+        return Math.Abs(slot.Center.X - screen.Width / 2.0) <= Math.Min(screen.Width * .33, column * 2.62) &&
+            distanceToRow <= row * .22;
+    }
+
+    public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token, ShopSlot previousSlot = null) =>
+        FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: false);
+
+    public static ShopSlot[] FindInPreviousGrid(byte[] rgb, int width, int height, CancellationToken token,
+        ShopSlot previousSlot) => FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: true);
+
+    private static ShopSlot[] FindSlots(byte[] rgb, int width, int height, CancellationToken token,
+        ShopSlot previousSlot, bool usePreviousGrid)
+    {
+        var grid = usePreviousGrid ? new[] { previousSlot } : Array.Empty<ShopSlot>();
+        var empty = FindMatches(EmptyLabel, rgb, width, height, grid, token, usePreviousGrid: usePreviousGrid);
+        var wheat = FindMatches(WheatIcon, rgb, width, height, grid, token, usePreviousGrid: usePreviousGrid)
             .Where(item => !empty.Any(slot => IsSameSlot(slot, item))).ToArray();
         var initial = empty.Concat(wheat).ToArray();
-        var anchors = previousSlot == null ? initial : initial.Concat(new[] { previousSlot }).ToArray();
+        var anchors = usePreviousGrid ? grid : previousSlot == null ? initial : initial.Concat(new[] { previousSlot }).ToArray();
         if (anchors.Length == 0)
             anchors = FindSoldGrid(rgb, width, height, token);
         var sold = FindMatches(SoldLabel, rgb, width, height, anchors, token)
             .Where(item => !initial.Any(slot => IsSameSlot(slot, item)));
         var known = initial.Concat(sold).ToArray();
-        var additionalEmpty = FindMatches(EmptyLabelCompact, rgb, width, height, known, token)
+        var additionalEmpty = FindMatches(EmptyLabelCompact, rgb, width, height, usePreviousGrid ? grid : known, token)
             .Where(item => !known.Any(slot => IsSameSlot(slot, item)));
         return known.Concat(additionalEmpty).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
     }
@@ -77,9 +95,10 @@ internal static partial class ShopSlotDetector
     }
 
     private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
-        ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false)
+        ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false, bool usePreviousGrid = false)
     {
-        var requireGrid = !independentSoldSearch && (shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact);
+        var requireGrid = !independentSoldSearch && (usePreviousGrid ||
+            shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact);
         if (requireGrid && anchors.Length == 0) return Array.Empty<ShopSlot>();
         var minimumScore = independentSoldSearch ? .85 : shape.MinimumScore;
 
@@ -92,7 +111,9 @@ internal static partial class ShopSlotDetector
             token.ThrowIfCancellationRequested();
             var h = (int)Math.Round((double)w * shape.Height / shape.Width);
             var scale = (double)w / shape.Width;
-            if (requireGrid && !anchors.Any(anchor => SimilarScale(anchor, scale)))
+            if (h > height) continue;
+            var compatible = requireGrid ? anchors.Where(anchor => SimilarScale(anchor, scale)).ToArray() : null;
+            if (requireGrid && compatible.Length == 0)
                 continue;
             var primary = Offsets(shape.Primary, width, w, h);
             var secondary = Offsets(shape.Secondary, width, w, h);
@@ -100,8 +121,12 @@ internal static partial class ShopSlotDetector
             var primaryWeight = .6 / primary.Length;
             var secondaryWeight = .4 / secondary.Length;
 
-            for (var y = 0; y <= height - h; y++)
-            for (var x = 0; x <= width - w; x++)
+            var centerX = w / 2 + scale * shape.CenterX;
+            var centerY = h / 2 + scale * shape.CenterY;
+            var columns = SearchPositions(width - w, centerX, compatible, horizontal: true);
+            var rows = SearchPositions(height - h, centerY, compatible, horizontal: false);
+            foreach (var y in rows)
+            foreach (var x in columns)
             {
                 var pixel = y * width + x;
                 var hits = CountMatches(masks.Item1, primary, pixel, minimum);
@@ -109,9 +134,9 @@ internal static partial class ShopSlotDetector
                 var score = hits * primaryWeight + CountMatches(masks.Item2, secondary, pixel, 0) * secondaryWeight;
                 if (score < minimumScore) continue;
 
-                var center = new Point((int)Math.Round(x + w / 2 + scale * shape.CenterX),
-                    (int)Math.Round(y + h / 2 + scale * shape.CenterY));
-                if (requireGrid && !anchors.Any(anchor => IsNearbySlotInGrid(anchor, center, scale))) continue;
+                var center = new Point((int)Math.Round(x + centerX), (int)Math.Round(y + centerY));
+                if (requireGrid && !compatible.Any(anchor => IsNearbySlotInGrid(anchor, center, scale))) continue;
+                if (shape.State == ShopSlotState.Sold && !HasSoldBadge(rgb, width, height, center, scale)) continue;
                 matches.Add(new ShopSlot(shape.State, center, scale, score));
             }
         }
@@ -120,6 +145,51 @@ internal static partial class ShopSlotDetector
         foreach (var item in matches.OrderByDescending(item => item.Score))
             if (!distinct.Any(prior => IsSameSlot(prior, item))) distinct.Add(item);
         return distinct.ToArray();
+    }
+
+    private static bool HasSoldBadge(byte[] rgb, int width, int height, Point center, double scale)
+    {
+        var left = center.X - (int)Math.Round(31 * scale);
+        var right = center.X + (int)Math.Round(31 * scale);
+        var top = center.Y - (int)Math.Round(49 * scale);
+        var bottom = center.Y + (int)Math.Round(5 * scale);
+        if (left < 0 || top < 0 || right > width || bottom > height) return false;
+
+        var amber = 0;
+        var pale = 0;
+        for (var y = top; y < bottom; y++)
+        for (var x = left; x < right; x++)
+        {
+            var pixel = 3 * (y * width + x);
+            var r = rgb[pixel];
+            var g = rgb[pixel + 1];
+            var b = rgb[pixel + 2];
+            if (r >= 155 && r <= 237 && g >= 95 && g <= 173 && b < 85 && r - g >= 36 && g - b >= 48) amber++;
+            if (r >= 240 && g >= 207 && b >= 115 && r - b >= 17) pale++;
+        }
+        var size = (right - left) * (bottom - top);
+        return amber >= .11 * size && pale >= .25 * size;
+    }
+
+    private static int[] SearchPositions(int limit, double centerOffset, ShopSlot[] anchors, bool horizontal)
+    {
+        if (anchors == null) return Enumerable.Range(0, limit + 1).ToArray();
+
+        var positions = new List<int>();
+        for (var offset = 0; offset <= limit; offset++)
+        {
+            var center = (int)Math.Round(offset + centerOffset);
+            foreach (var anchor in anchors)
+            {
+                var distance = center - (horizontal ? anchor.Center.X : anchor.Center.Y);
+                var pitch = (horizontal ? 162 : 177) * anchor.Scale;
+                var tolerance = (horizontal ? 18 : 20) * anchor.Scale + 2;
+                if (!NearGrid(distance, pitch, tolerance)) continue;
+                positions.Add(offset);
+                break;
+            }
+        }
+        return positions.ToArray();
     }
 
     private static Tuple<byte[], byte[]> CreateMasks(byte[] rgb, Signature shape, int size)

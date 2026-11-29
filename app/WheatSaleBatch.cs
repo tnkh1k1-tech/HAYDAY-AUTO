@@ -25,19 +25,19 @@ internal static class WheatSaleBatch
 {
     public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> sell,
-        Action<int> reportConfirmed, CancellationToken token) =>
-        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token);
+        Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null) =>
+        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial);
 
     public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> collect,
-        Action<int> reportConfirmed, CancellationToken token) =>
-        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token);
+        Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null) =>
+        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial);
 
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> act,
-        Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token)
+        Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token, ShopSnapshot initial)
     {
-        var snapshot = await scan(null, token);
+        var snapshot = initial ?? await scan(null, token);
         var confirmed = new List<ShopSlot>();
         var screenSize = snapshot.PhoneSize;
         while (true)
