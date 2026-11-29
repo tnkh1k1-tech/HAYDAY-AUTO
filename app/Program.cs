@@ -93,6 +93,7 @@ internal sealed class TapWindow : Form
     private ScrcpySaleScreen saleScreen;
     private bool selling;
     private IntPtr saleWindowCandidate;
+    private bool triedSaleWindowBinding;
     private int fastSaleChecks;
     private int saleFrameMisses;
     private int scrcpyPriceMisses;
@@ -122,7 +123,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v47";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v48";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -494,7 +495,7 @@ internal sealed class TapWindow : Form
             if (frame != null)
             {
                 saleLog?.Write("Đọc ảnh ADB đi kèm cú bấm");
-                return frame;
+                return await BindSaleWindow(frame, token);
             }
             saleLog?.Write("Ảnh đi kèm cú bấm không đọc được");
             saleCapture.UseSeparateCapture();
@@ -507,31 +508,41 @@ internal sealed class TapWindow : Form
             var fresh = DecodeScreenshot(await Adb.Capture(serial, token));
             saleLog?.Write("Chụp và giải mã ảnh ADB #" + (attempt + 1) + (fresh == null ? " · lỗi ảnh" : " · OK"), captureClock);
             if (fresh == null) continue;
-            if (saleWindowCandidate != IntPtr.Zero)
-            {
-                var window = saleWindowCandidate;
-                saleWindowCandidate = IntPtr.Zero;
-                try
-                {
-                    if (ScrcpyWindow.TryFocusWindow(window))
-                    {
-                        await Task.Delay(60, token);
-                        saleScreen = ScrcpySaleScreen.TryBind(window, fresh);
-                    }
-                }
-                catch (ArgumentException) { saleScreen = null; }
-                catch (ExternalException) { saleScreen = null; }
-                catch (InvalidOperationException) { saleScreen = null; }
-                catch
-                {
-                    fresh.Dispose();
-                    throw;
-                }
-                saleLog?.Write(saleScreen == null ? "Không đối chiếu được cửa sổ scrcpy" : "Đã đối chiếu cửa sổ scrcpy");
-            }
-            return fresh;
+            return await BindSaleWindow(fresh, token);
         }
         throw new InvalidOperationException("Ảnh chụp từ ADB không đọc được. Anh kiểm tra kết nối điện thoại rồi thử Chụp màn hình.");
+    }
+
+    private async Task<Bitmap> BindSaleWindow(Bitmap fresh, CancellationToken token)
+    {
+        try
+        {
+            if (saleWindowCandidate == IntPtr.Zero ||
+                (saleScreen != null && saleScreen.PhoneSize == fresh.Size && saleScreen.HasCurrentBounds()))
+                return fresh;
+
+            if (!triedSaleWindowBinding)
+            {
+                triedSaleWindowBinding = true;
+                await Task.Delay(60, token);
+            }
+            saleScreen = ScrcpySaleScreen.TryBind(saleWindowCandidate, fresh, out var reason);
+            saleLog?.Write(saleScreen == null
+                ? "Chưa đối chiếu được cửa sổ scrcpy · " + reason
+                : "Đã đối chiếu cửa sổ scrcpy");
+            return fresh;
+        }
+        catch (Exception error) when (error is ArgumentException || error is ExternalException || error is InvalidOperationException)
+        {
+            saleScreen = null;
+            saleLog?.Write("Không đối chiếu được cửa sổ scrcpy · " + error.GetType().Name);
+            return fresh;
+        }
+        catch
+        {
+            fresh.Dispose();
+            throw;
+        }
     }
 
     private static Bitmap DecodeScreenshot(byte[] bytes)
@@ -754,6 +765,7 @@ internal sealed class TapWindow : Form
     {
         selling = true;
         triedSaleTapSession = false;
+        triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
         scrcpyPriceMisses = 0;
@@ -767,7 +779,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V47 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V48 · " + name);
             if (devices.Items.Count == 1 && toggleRecordingInstalled)
             {
                 saleWindowCandidate = ScrcpyWindow.FindSaleWindow();
@@ -859,11 +871,11 @@ internal sealed class TapWindow : Form
             token.ThrowIfCancellationRequested();
             var wait = times[attempt] - (int)clock.ElapsedMilliseconds;
             if (wait > 0) await Task.Delay(wait, token);
-            using (var frame = source.TryCapture())
+            using (var frame = source.TryCapture(out var captureReason))
             {
                 if (frame == null)
                 {
-                    reason = "không đọc được cửa sổ";
+                    reason = captureReason;
                     break;
                 }
                 var result = await read(frame);
@@ -1090,9 +1102,13 @@ internal sealed class TapWindow : Form
         {
             var wait = time - (int)settle.ElapsedMilliseconds;
             if (wait > 0) await Task.Delay(wait, token);
-            using (var frame = source.TryCapture())
+            using (var frame = source.TryCapture(out var reason))
             {
-                if (frame == null) break;
+                if (frame == null)
+                {
+                    saleLog?.Write("Không đọc được scrcpy sau khi kéo · " + reason);
+                    break;
+                }
                 var pixels = await Task.Run(() => ShopImageResampler.Resize(ReadBgra(frame, token), frame.Size,
                     before.ScanSize, token), token);
                 var stable = previous != null && ShopSweep.HasSettled(previous, pixels, before.ScanSize.Width, area);
@@ -1552,9 +1568,9 @@ internal sealed class TapWindow : Form
             var drag = new RecordedStep(path.Select(p => ScanPointToPhone(p, start.PhoneSize, current.Size)).ToArray(),
                 (path.Count - 1) * 90);
             status.Text = "Bot đang cào các cụm lúa trong khung…";
-            using (var visible = source.TryCapture())
+            using (var visible = source.TryCapture(out var reason))
             {
-                if (visible == null) throw new InvalidOperationException("Giữ cửa sổ scrcpy hiển thị rõ trong lúc bot cào.");
+                if (visible == null) throw new InvalidOperationException("Giữ cửa sổ scrcpy hiển thị rõ trong lúc bot cào · " + reason);
             }
             await MouseDragReplay.Play(source.Window, start.PhoneSize, drag, token);
 

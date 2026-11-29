@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -20,47 +19,69 @@ internal sealed class ScrcpySaleScreen
         PhoneSize = phoneSize;
     }
 
-    public static ScrcpySaleScreen TryBind(IntPtr window, Bitmap reference)
+    public static ScrcpySaleScreen TryBind(IntPtr window, Bitmap reference, out string reason)
     {
+        reason = "không đọc được vị trí cửa sổ scrcpy";
         if (window == IntPtr.Zero || !ScrcpyWindow.TryClientBounds(window, out var client)) return null;
         var bounds = ScreenCoordinates.Fit(client.Size, reference.Size);
+        reason = "khung scrcpy quá nhỏ";
         if (bounds.Width < 640 || bounds.Height < 280) return null;
         bounds.Offset(client.Location);
+        reason = "khung scrcpy nằm ngoài màn hình hoặc ngang qua hai màn hình";
         if (!Screen.FromRectangle(bounds).Bounds.Contains(bounds)) return null;
 
         var source = new ScrcpySaleScreen(window, bounds, reference.Size);
-        using (var frame = source.TryCapture())
-            return frame != null && ScreenCoordinates.FramesMatch(Sample(reference), Sample(frame)) ? source : null;
+        using (var frame = source.TryCapture(out reason))
+        {
+            if (frame == null) return null;
+            if (ScreenCoordinates.FramesMatch(Sample(reference), Sample(frame))) return source;
+            reason = "ảnh scrcpy chưa khớp với ảnh điện thoại từ ADB";
+            return null;
+        }
     }
 
-    public Bitmap TryCapture()
+    public Bitmap TryCapture(out string reason)
     {
+        reason = null;
         Bitmap frame = null;
         try
         {
-            if (!StillVisible()) return null;
+            reason = GetCaptureBlockReason();
+            if (reason != null) return null;
             frame = new Bitmap(imageBounds.Width, imageBounds.Height, PixelFormat.Format32bppRgb);
             using (var graphics = Graphics.FromImage(frame))
                 graphics.CopyFromScreen(imageBounds.Location, Point.Empty, imageBounds.Size);
-            if (!StillVisible() || IsDark(frame)) return null;
+            reason = GetCaptureBlockReason();
+            if (reason != null) return null;
+            if (IsDark(frame))
+            {
+                reason = "ảnh scrcpy quá tối";
+                return null;
+            }
 
             var captured = frame;
             frame = null;
             return captured;
         }
-        catch (Win32Exception) { return null; }
-        catch (ExternalException) { return null; }
-        catch (ArgumentException) { return null; }
+        catch (Exception error) when (error is ExternalException || error is ArgumentException)
+        {
+            reason = "Windows không chụp được khung scrcpy · " + error.GetType().Name;
+            return null;
+        }
         finally { frame?.Dispose(); }
     }
 
-    private bool StillVisible()
+    public bool HasCurrentBounds()
     {
         if (!ScrcpyWindow.TryClientBounds(window, out var client)) return false;
         var current = ScreenCoordinates.Fit(client.Size, PhoneSize);
         current.Offset(client.Location);
-        return current == imageBounds && ScrcpyWindow.IsUncovered(window, imageBounds);
+        return current == imageBounds;
     }
+
+    private string GetCaptureBlockReason() =>
+        ScrcpyWindow.CaptureBlockReason(window, imageBounds) ??
+        (HasCurrentBounds() ? null : "khung scrcpy đã đổi vị trí hoặc kích thước");
 
     private static bool IsDark(Bitmap frame)
     {

@@ -96,18 +96,23 @@ internal static class ScrcpyWindow
     public static bool TryFocusWindow(IntPtr window) => IsScrcpy(window) && !IsIconic(window) &&
         (GetForegroundWindow() == window || SetForegroundWindow(window));
 
-    public static bool IsUncovered(IntPtr window, Rectangle imageBounds)
+    public static string CaptureBlockReason(IntPtr window, Rectangle imageBounds)
     {
-        if (GetForegroundWindow() != window || IsIconic(window) ||
-            !TryClientBounds(window, out var client) || !client.Contains(imageBounds)) return false;
+        if (!IsWindowVisible(window) || IsIconic(window)) return "scrcpy đang ẩn hoặc thu nhỏ";
+        if (DwmGetWindowAttribute(window, 14, out var hidden, sizeof(int)) == 0 && hidden != 0)
+            return "scrcpy đang ở màn hình nền khác hoặc bị Windows ẩn";
+        if (!TryClientBounds(window, out var client) || !client.Contains(imageBounds))
+            return "khung scrcpy đã đổi vị trí hoặc kích thước";
 
+        // Reading requires unobstructed pixels. Only mouse input requires foreground focus.
         for (var above = GetWindow(window, PreviousWindow); above != IntPtr.Zero; above = GetWindow(above, PreviousWindow))
         {
             if (!IsWindowVisible(above) || IsIconic(above) || !GetWindowRect(above, out var bounds)) continue;
             if (!imageBounds.IntersectsWith(Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))) continue;
-            if (DwmGetWindowAttribute(above, 14, out var cloaked, sizeof(int)) != 0 || cloaked == 0) return false;
+            if (DwmGetWindowAttribute(above, 14, out var cloaked, sizeof(int)) != 0 || cloaked == 0)
+                return "scrcpy đang bị cửa sổ khác che";
         }
-        return true;
+        return null;
     }
 
     private static IntPtr FindSingleVisibleWindow()
