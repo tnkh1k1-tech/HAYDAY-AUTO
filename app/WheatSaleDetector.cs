@@ -6,6 +6,7 @@ using System.Threading;
 
 internal sealed class WheatSalePanel
 {
+    internal WheatSaleDetector.Transform Layout { get; set; }
     public Point Publish { get; set; }
     public Point QuantityPlus { get; set; }
     public Point PricePlus { get; set; }
@@ -27,9 +28,15 @@ internal static partial class WheatSaleDetector
     private const double CloseX = 699.5;
     private const double CloseY = 48.5;
 
-    public static WheatSalePanel Find(byte[] rgb, int width, int height, CancellationToken token)
+    public static WheatSalePanel Find(byte[] rgb, int width, int height, CancellationToken token,
+        WheatSalePanel previous = null)
     {
+        token.ThrowIfCancellationRequested();
         var frame = new SaleFrame(rgb, width, height);
+        if (previous != null && HasCloseButton(rgb, width, height, previous.Layout) &&
+            frame.HasPublishButton(previous.Layout) && frame.Match(previous.Layout, Publish, 0, 0, out _) > .89)
+            return ReadPanel(frame, previous.Layout);
+
         Transform? best = null;
         var bestScore = .89;
         foreach (var box in CloseButtonCandidates(rgb, width, height, token))
@@ -47,11 +54,14 @@ internal static partial class WheatSaleDetector
                 best = new Transform(x, y, map.Scale * (402 + shiftY) / 402);
             }
         }
-        if (!best.HasValue) return null;
+        return best.HasValue ? ReadPanel(frame, best.Value) : null;
+    }
 
-        var layout = best.Value;
+    private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout)
+    {
         var selected = frame.Match(layout, WheatTitle, 0, 0, out _) >= .88;
         return new WheatSalePanel {
+            Layout = layout,
             Publish = layout.At(581, 449),
             QuantityPlus = layout.At(661, 137),
             PricePlus = layout.At(662, 212),
@@ -89,11 +99,7 @@ internal static partial class WheatSaleDetector
         for (var i = 0; i < mask.Length; i++)
         {
             var pixel = 3 * i;
-            var r = rgb[pixel];
-            var g = rgb[pixel + 1];
-            var b = rgb[pixel + 2];
-            // The Android status bar can darken the upper half of the close button.
-            mask[i] = r >= 120 && g <= 124 && b <= 124 && r - g >= 61 && r - b >= 55 && Math.Abs(g - b) <= 35;
+            mask[i] = IsCloseRed(rgb, pixel);
         }
         var queue = new int[mask.Length];
         for (var i = 0; i < mask.Length; i++)
@@ -128,6 +134,28 @@ internal static partial class WheatSaleDetector
         }
     }
 
+    private static bool HasCloseButton(byte[] rgb, int width, int height, Transform map)
+    {
+        var hits = 0;
+        for (var y = 44; y <= 52; y += 4)
+        for (var x = 695; x <= 703; x += 4)
+        {
+            var point = map.At(x, y);
+            if (point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height &&
+                IsCloseRed(rgb, 3 * (point.Y * width + point.X))) hits++;
+        }
+        return hits >= 5;
+    }
+
+    private static bool IsCloseRed(byte[] rgb, int pixel)
+    {
+        var r = rgb[pixel];
+        var g = rgb[pixel + 1];
+        var b = rgb[pixel + 2];
+        // The Android status bar can darken the upper half of the close button.
+        return r >= 120 && g <= 124 && b <= 124 && r - g >= 61 && r - b >= 55 && Math.Abs(g - b) <= 35;
+    }
+
     private static void AddPixel(int index, bool[] mask, int[] queue, ref int count)
     {
         if (!mask[index]) return;
@@ -135,7 +163,7 @@ internal static partial class WheatSaleDetector
         queue[count++] = index;
     }
 
-    private readonly struct Transform
+    internal readonly struct Transform
     {
         private readonly double x, y;
         public Transform(double x, double y, double scale)

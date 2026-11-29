@@ -13,12 +13,14 @@ internal sealed class ShopSnapshot
         Slots = slots;
         ScanSize = scanSize;
         Pixels = pixels;
+        GridComplete = ShopSlotDetector.HasCompleteGrid(slots, scanSize);
     }
 
     public Size PhoneSize { get; }
     public ShopSlot[] Slots { get; }
     public Size ScanSize { get; }
     public byte[] Pixels { get; }
+    public bool GridComplete { get; }
 }
 
 internal static class WheatSaleBatch
@@ -26,29 +28,29 @@ internal static class WheatSaleBatch
     public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
-        Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null) =>
-        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed);
+        Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue) =>
+        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed);
 
     public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> collect,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null) =>
-        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null);
+        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
 
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> act,
         Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token, ShopSnapshot initial,
-        Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed)
+        Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed, int maxConfirmed)
     {
         bool CanAct(ShopSlot slot) => slot.State == targetState && (eligible == null || eligible(slot));
         var snapshot = initial ?? await scan(null, token);
         var confirmed = new List<ShopSlot>();
         var screenSize = snapshot.PhoneSize;
-        while (true)
+        while (confirmed.Count < maxConfirmed)
         {
             token.ThrowIfCancellationRequested();
             var slot = FindRemaining(snapshot, confirmed, CanAct);
-            for (var attempt = 0; attempt < 2 && slot == null; attempt++)
+            for (var attempt = 0; attempt < 2 && slot == null && !snapshot.GridComplete; attempt++)
             {
                 await Task.Delay(200, token);
                 snapshot = await ScanSameScreen(scan, confirmed.LastOrDefault(), screenSize, token);
@@ -67,6 +69,7 @@ internal static class WheatSaleBatch
             onListed?.Invoke(slot);
             reportConfirmed(confirmed.Count);
         }
+        return snapshot;
     }
 
     private static ShopSlot FindRemaining(ShopSnapshot snapshot, List<ShopSlot> confirmed, Func<ShopSlot, bool> canAct) =>

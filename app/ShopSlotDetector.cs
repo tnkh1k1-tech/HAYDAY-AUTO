@@ -51,6 +51,31 @@ internal static partial class ShopSlotDetector
             distanceToRow <= row * .22;
     }
 
+    public static bool HasCompleteGrid(ShopSlot[] slots, Size screen)
+    {
+        if (slots.Length != 10 || screen.IsEmpty || slots.Any(slot => !CanTouch(slot, screen))) return false;
+
+        var middle = screen.Height * .52;
+        var upper = slots.Where(slot => slot.Center.Y < middle).OrderBy(slot => slot.Center.X).ToArray();
+        var lower = slots.Where(slot => slot.Center.Y >= middle).OrderBy(slot => slot.Center.X).ToArray();
+        if (upper.Length != 5 || lower.Length != 5) return false;
+
+        var pitch = 162 * slots.Average(slot => slot.Scale);
+        for (var column = 0; column < upper.Length; column++)
+        {
+            if (Math.Abs(upper[column].Center.X - lower[column].Center.X) > pitch * .18) return false;
+            if (column == 0) continue;
+            if (Math.Abs(upper[column].Center.X - upper[column - 1].Center.X - pitch) > pitch * .2 ||
+                Math.Abs(lower[column].Center.X - lower[column - 1].Center.X - pitch) > pitch * .2) return false;
+        }
+
+        // A partial column at either edge may still need a second scan.
+        var limit = Math.Min(screen.Width * .33, pitch * 2.62);
+        var middleX = screen.Width / 2.0;
+        return Math.Max(upper[0].Center.X, lower[0].Center.X) - pitch < middleX - limit &&
+            Math.Min(upper[4].Center.X, lower[4].Center.X) + pitch > middleX + limit;
+    }
+
     public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token, ShopSlot previousSlot = null) =>
         FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: false);
 
