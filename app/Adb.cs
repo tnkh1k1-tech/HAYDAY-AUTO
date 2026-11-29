@@ -30,9 +30,19 @@ internal static class Adb
     public static async Task Tap(string device, int x, int y, CancellationToken token)
     {
         var command = string.Format(CultureInfo.InvariantCulture, " shell input tap {0} {1}", x, y);
+        await SendInput(device, command, token);
+    }
+
+    public static Task Swipe(string device, int fromX, int fromY, int toX, int toY, int milliseconds,
+        CancellationToken token) =>
+        SendInput(device, string.Format(CultureInfo.InvariantCulture, " shell input swipe {0} {1} {2} {3} {4}",
+            fromX, fromY, toX, toY, milliseconds), token);
+
+    private static async Task SendInput(string device, string command, CancellationToken token)
+    {
         var reply = Encoding.UTF8.GetString(await Run(Target(device) + command, token)).Trim();
         if (reply.Length != 0)
-            throw new InvalidOperationException("Điện thoại trả lỗi khi chạm. " + reply);
+            throw new InvalidOperationException("Điện thoại trả lỗi khi thao tác. " + reply);
     }
 
     private static string Target(string device)

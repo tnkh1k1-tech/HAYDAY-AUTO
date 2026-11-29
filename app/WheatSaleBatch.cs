@@ -7,14 +7,18 @@ using System.Threading.Tasks;
 
 internal sealed class ShopSnapshot
 {
-    public ShopSnapshot(Size phoneSize, ShopSlot[] slots)
+    public ShopSnapshot(Size phoneSize, ShopSlot[] slots, Size scanSize = default, byte[] pixels = null)
     {
         PhoneSize = phoneSize;
         Slots = slots;
+        ScanSize = scanSize;
+        Pixels = pixels;
     }
 
     public Size PhoneSize { get; }
     public ShopSlot[] Slots { get; }
+    public Size ScanSize { get; }
+    public byte[] Pixels { get; }
 }
 
 internal static class WheatSaleBatch

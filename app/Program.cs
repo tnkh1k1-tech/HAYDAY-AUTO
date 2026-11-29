@@ -83,7 +83,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v15";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v16";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -457,29 +457,30 @@ internal sealed class TapWindow : Form
     {
         using (var frame = await CaptureBitmap(serial, token))
         {
-            var size = frame.Size;
-            var slots = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, token), token);
+            var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, token), token);
             if (showPreview && !closing)
             {
                 ReplaceImage(new Bitmap(frame));
-                shopPreviewSlots = slots;
+                shopPreviewSlots = snapshot.Slots;
                 preview.Invalidate();
             }
-            return new ShopSnapshot(size, slots);
+            return snapshot;
         }
     }
 
-    private static ShopSlot[] ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview, CancellationToken token)
+    private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview, CancellationToken token)
     {
         var pixels = ReadBgra(frame, token);
         const int width = ShopSlotDetector.ScanWidth;
         var normal = new Size(width, ScanHeight(frame.Size, width));
-        var slots = ShopSlotDetector.Find(ShopImageResampler.Resize(pixels, frame.Size, normal, token),
+        var normalPixels = ShopImageResampler.Resize(pixels, frame.Size, normal, token);
+        var slots = ShopSlotDetector.Find(normalPixels,
             normal.Width, normal.Height, token, previousSlot);
 
         var confirmable = previousSlot == null || slots.Any(slot => slot.State != ShopSlotState.Empty &&
             ShopSlotDetector.IsSameSlot(previousSlot, slot));
-        if (!showPreview && confirmable && slots.Count(slot => slot.State == ShopSlotState.Empty) >= 2) return slots;
+        if (!showPreview && confirmable && slots.Count(slot => slot.State == ShopSlotState.Empty) >= 2)
+            return new ShopSnapshot(frame.Size, slots, normal, normalPixels);
 
         const int detailWidth = ShopSlotDetector.DetailedScanWidth;
         var detail = new Size(detailWidth, ScanHeight(frame.Size, detailWidth));
@@ -487,7 +488,8 @@ internal sealed class TapWindow : Form
         var extra = ShopSlotDetector.Find(
             ShopImageResampler.Resize(pixels, frame.Size, detail, token),
             detail.Width, detail.Height, token, detailAnchor);
-        return ShopSlotDetector.Combine(slots, extra.Select(slot => ShopSlotDetector.Rescale(slot, detail, normal)));
+        var combined = ShopSlotDetector.Combine(slots, extra.Select(slot => ShopSlotDetector.Rescale(slot, detail, normal)));
+        return new ShopSnapshot(frame.Size, combined, normal, normalPixels);
     }
 
     private static byte[] ReadBgra(Bitmap frame, CancellationToken token)
@@ -544,10 +546,12 @@ internal sealed class TapWindow : Form
 
     private static Task TapScanPoint(string serial, Point center, Size phone, int width, CancellationToken token)
     {
-        var point = ScreenCoordinates.ToDesktop(center, new Rectangle(Point.Empty, phone),
-            new Size(width, ScanHeight(phone, width)));
+        var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
         return Adb.Tap(serial, point.X, point.Y, token);
     }
+
+    private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
+        ScreenCoordinates.ToDesktop(point, new Rectangle(Point.Empty, phone), scan);
 
     private async Task SellWheat(CancellationToken token)
     {
@@ -571,24 +575,22 @@ internal sealed class TapWindow : Form
         status.Text = "Đang tìm ô trống trong quầy…";
         try
         {
-            await WheatSaleBatch.Run(
-                (previous, ct) => ScanShop(serial, previous, ct),
-                async (slot, size, ct) => {
-                    var prefix = "Đã đăng " + confirmed + " lô. ";
-                    status.Text = prefix + "Đang mở ô trống tiếp theo…";
-                    await TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, ct);
-                    var screen = await WaitForSalePanel(serial, ct);
-                    if (screen.Size != size)
-                        throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
-                    await PublishWheat(serial, screen, prefix, ct);
-                    if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
+            await ShopSweep.Run(
+                ct => ScanShop(serial, null, ct),
+                (snapshot, revealRight, ct) => MoveShop(serial, snapshot, revealRight, confirmed, ct),
+                ct => {
+                    var priorCount = confirmed;
+                    return WheatSaleBatch.Run(
+                        (previous, stepToken) => ScanShop(serial, previous, stepToken),
+                        (slot, size, stepToken) => SellShopSlot(serial, slot, size, confirmed, stepToken),
+                        count => confirmed = priorCount + count,
+                        ct);
                 },
-                count => confirmed = count,
                 token);
             if (!closing)
                 status.Text = confirmed == 0
-                    ? "Chưa thấy ô trống. Anh kiểm tra màn hình quầy trong scrcpy."
-                    : "Đã đăng " + confirmed + " lô. Không còn ô trống nhận diện được trên màn hình quầy.";
+                    ? "Đã quét quầy. Chưa thấy ô trống để bán."
+                    : "Đã quét đến mép quầy và xác nhận đăng " + confirmed + " lô.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -598,6 +600,44 @@ internal sealed class TapWindow : Form
         {
             if (!closing) status.Text = "Đã xác nhận đăng " + confirmed + " lô. " + error.Message;
         }
+    }
+
+    private async Task<ShopSnapshot> MoveShop(string serial, ShopSnapshot before, bool revealRight, int confirmed,
+        CancellationToken token)
+    {
+        status.Text = "Đã đăng " + confirmed + " lô. " + (revealRight ? "Đang tìm thêm cột bên phải…" : "Đang về đầu quầy…");
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (!ShopSweep.TryGetSwipe(before, revealRight, attempt > 0, out var start, out var end, out var area))
+                throw new InvalidOperationException("Chưa xác nhận được vị trí quầy để kéo ngang.");
+
+            var from = ScanPointToPhone(start, before.PhoneSize, before.ScanSize);
+            var to = ScanPointToPhone(end, before.PhoneSize, before.ScanSize);
+            await Adb.Swipe(serial, from.X, from.Y, to.X, to.Y, 480, token);
+            await Task.Delay(450, token);
+            var after = await ScanShop(serial, null, token);
+            if (after.Slots.Length == 0)
+            {
+                await Task.Delay(300, token);
+                after = await ScanShop(serial, null, token);
+                if (after.Slots.Length == 0)
+                    throw new InvalidOperationException("Chưa xác nhận được quầy sau khi kéo ngang.");
+            }
+            if (ShopSweep.ViewChanged(before, after, area, revealRight)) return after;
+        }
+        return null;
+    }
+
+    private async Task SellShopSlot(string serial, ShopSlot slot, Size size, int confirmed, CancellationToken token)
+    {
+        var prefix = "Đã đăng " + confirmed + " lô. ";
+        status.Text = prefix + "Đang mở ô trống tiếp theo…";
+        await TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
+        var screen = await WaitForSalePanel(serial, token);
+        if (screen.Size != size)
+            throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
+        await PublishWheat(serial, screen, prefix, token);
+        if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
     }
 
     private async Task PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
