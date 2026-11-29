@@ -29,7 +29,7 @@ internal static class Adb
 
     public static Task<byte[]> TapAndCapture(string device, int x, int y, CancellationToken token) =>
         Run(Target(device) + string.Format(CultureInfo.InvariantCulture,
-            " shell -n -T \"input tap {0} {1} && sleep 0.04 && screencap -p\"", x, y), token);
+            " exec-out \"input tap {0} {1} >/dev/null && sleep 0.04 && exec screencap -p\"", x, y), token);
 
     public static async Task Tap(string device, int x, int y, CancellationToken token)
     {
@@ -98,4 +98,31 @@ internal static class Adb
         catch (InvalidOperationException) { }
         catch (Win32Exception) { }
     }
+}
+
+internal sealed class AdbSaleCapture
+{
+    private static readonly byte[] PngSignature = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    private bool separateCapture;
+
+    public async Task<byte[]> Tap(string device, int x, int y, CancellationToken token)
+    {
+        if (separateCapture)
+        {
+            await Adb.Tap(device, x, y, token);
+            return null;
+        }
+
+        var captured = await Adb.TapAndCapture(device, x, y, token);
+        if (HasPngSignature(captured)) return captured;
+
+        // The tap may have succeeded. The caller will take a fresh picture without repeating it.
+        UseSeparateCapture();
+        return null;
+    }
+
+    public void UseSeparateCapture() => separateCapture = true;
+
+    public static bool HasPngSignature(byte[] bytes) =>
+        bytes.Length >= PngSignature.Length && bytes.Take(PngSignature.Length).SequenceEqual(PngSignature);
 }
