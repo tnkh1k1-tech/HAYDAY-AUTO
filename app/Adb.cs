@@ -102,6 +102,8 @@ internal static class Adb
     internal sealed class TapSession : IDisposable
     {
         private readonly Process process;
+        private string input = "input";
+        public bool UsesInputService => input == "cmd input";
 
         private TapSession(Process process) => this.process = process;
 
@@ -119,7 +121,12 @@ internal static class Adb
                 process.Start();
                 process.StandardInput.NewLine = "\n";
                 process.BeginErrorReadLine();
-                ready = await session.Exchange("printf 'ready\\n'", 1500, token).ConfigureAwait(false) == "ready";
+                // Check support without injecting a touch event.
+                var reply = await session.Exchange(
+                    "if cmd input help 2>&1 | grep -qF 'tap <x> <y>'; then printf 'direct\\n'; else printf 'ready\\n'; fi",
+                    1500, token).ConfigureAwait(false);
+                ready = reply == "direct" || reply == "ready";
+                if (reply == "direct") session.input = "cmd input";
                 return ready ? session : null;
             }
             catch (Exception error) when (error is IOException || error is InvalidOperationException || error is Win32Exception)
@@ -136,7 +143,7 @@ internal static class Adb
         public async Task Tap(int x, int y, CancellationToken token)
         {
             var command = string.Format(CultureInfo.InvariantCulture,
-                "if input tap {0} {1} >/dev/null 2>&1; then printf 'ok\\n'; else printf 'failed\\n'; fi", x, y);
+                "if {0} tap {1} {2} >/dev/null 2>&1; then printf 'ok\\n'; else printf 'failed\\n'; fi", input, x, y);
             try
             {
                 if (await Exchange(command, 4000, token).ConfigureAwait(false) == "ok") return;

@@ -91,7 +91,7 @@ internal static class ShopSweep
         if (before.PhoneSize != after.PhoneSize || before.ScanSize != after.ScanSize)
             throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước khi kéo quầy.");
 
-        var aligned = Difference(before, after, comparison, 0);
+        var aligned = Difference(before.Pixels, after.Pixels, before.ScanSize.Width, comparison, 0);
         if (aligned < .12) return 0;
 
         var direction = revealRight ? 1 : -1;
@@ -103,8 +103,8 @@ internal static class ShopSweep
             var overlap = Rectangle.FromLTRB(
                 comparison.Left + Math.Max(0, -offset), comparison.Top,
                 comparison.Right - Math.Max(0, offset), comparison.Bottom);
-            var moved = Difference(before, after, overlap, offset);
-            var unmoved = Difference(before, after, overlap, 0);
+            var moved = Difference(before.Pixels, after.Pixels, before.ScanSize.Width, overlap, offset);
+            var unmoved = Difference(before.Pixels, after.Pixels, before.ScanSize.Width, overlap, 0);
             if (moved + .07 > unmoved || moved > .72 * unmoved) continue;
             var score = moved + .001 * Math.Abs(swipeDistance - shift);
             if (score >= bestScore) continue;
@@ -114,9 +114,11 @@ internal static class ShopSweep
         return bestShift;
     }
 
-    private static double Difference(ShopSnapshot before, ShopSnapshot after, Rectangle area, int offset)
+    public static bool HasSettled(byte[] before, byte[] after, int width, Rectangle area) =>
+        Difference(before, after, width, area, 0, threshold: 46) <= .02;
+
+    private static double Difference(byte[] before, byte[] after, int width, Rectangle area, int offset, int threshold = 69)
     {
-        var width = before.ScanSize.Width;
         var changes = 0;
         var sampled = 0;
         for (var y = area.Top; y < area.Bottom; y += 2)
@@ -124,10 +126,10 @@ internal static class ShopSweep
         {
             var p = (y * width + x) * 3;
             var previous = p + 3 * offset;
-            var difference = Math.Abs(before.Pixels[previous] - after.Pixels[p]) +
-                Math.Abs(before.Pixels[previous + 1] - after.Pixels[p + 1]) +
-                Math.Abs(before.Pixels[previous + 2] - after.Pixels[p + 2]);
-            if (difference >= 69) changes++;
+            var difference = Math.Abs(before[previous] - after[p]) +
+                Math.Abs(before[previous + 1] - after[p + 1]) +
+                Math.Abs(before[previous + 2] - after[p + 2]);
+            if (difference >= threshold) changes++;
             sampled++;
         }
         return (double)changes / sampled;

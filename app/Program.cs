@@ -28,6 +28,7 @@ internal static class Program
 internal sealed class TapWindow : Form
 {
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260 };
+    private static readonly int[] ShopSettleFrameTimes = { 110, 190, 300, 450 };
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
     private readonly CheckBox direct = new CheckBox {
@@ -93,6 +94,8 @@ internal sealed class TapWindow : Form
     private IntPtr saleWindowCandidate;
     private int fastSaleChecks;
     private int saleFrameMisses;
+    private TimeSpan saleSetupTime;
+    private readonly Stopwatch saleSweepTime = new Stopwatch();
     private readonly List<(TimeSpan Duration, int AdbFallbacks, bool Collected)> saleLotTimes =
         new List<(TimeSpan Duration, int AdbFallbacks, bool Collected)>();
     private bool shortenSaleProbe;
@@ -116,7 +119,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v43";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v44";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -593,13 +596,13 @@ internal sealed class TapWindow : Form
 
     private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview,
         ShopSlotState searchingFor, CancellationToken token, Size? phoneSize = null, bool quickOnly = false,
-        bool confirmOnly = false)
+        bool confirmOnly = false, byte[] normalPixels = null)
     {
         var screen = phoneSize ?? frame.Size;
-        var pixels = ReadBgra(frame, token);
+        var pixels = normalPixels == null ? ReadBgra(frame, token) : null;
         const int width = ShopSlotDetector.ScanWidth;
         var normal = new Size(width, ScanHeight(screen, width));
-        var normalPixels = ShopImageResampler.Resize(pixels, frame.Size, normal, token);
+        normalPixels = normalPixels ?? ShopImageResampler.Resize(pixels, frame.Size, normal, token);
         var collecting = searchingFor == ShopSlotState.Sold;
         if (!showPreview && previousSlot != null)
         {
@@ -630,7 +633,7 @@ internal sealed class TapWindow : Form
         var detail = new Size(detailWidth, ScanHeight(screen, detailWidth));
         var detailAnchor = previousSlot == null ? null : ShopSlotDetector.Rescale(previousSlot, normal, detail);
         var extra = ShopSlotDetector.Find(
-            ShopImageResampler.Resize(pixels, frame.Size, detail, token),
+            ShopImageResampler.Resize(pixels ?? ReadBgra(frame, token), frame.Size, detail, token),
             detail.Width, detail.Height, token, detailAnchor);
         var combined = ShopSlotDetector.Combine(slots, extra
             .Select(slot => ShopSlotDetector.Rescale(slot, detail, normal))
@@ -725,6 +728,9 @@ internal sealed class TapWindow : Form
         fastSaleChecks = 0;
         saleFrameMisses = 0;
         saleLotTimes.Clear();
+        saleDetails.SetToolTip(status, null);
+        saleSetupTime = TimeSpan.Zero;
+        saleSweepTime.Reset();
         shortenSaleProbe = false;
         var windowState = WindowState;
         var minimizedForSale = false;
@@ -753,7 +759,7 @@ internal sealed class TapWindow : Form
                     status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
                 if (saleFrameMisses > 0) status.Text += " Chuyển sang ảnh ADB " + saleFrameMisses + " lần.";
                 else if (fastSaleChecks == 0) status.Text += " Dùng ảnh ADB.";
-                ShowSaleLotTimes();
+                ShowSaleLotTimes(elapsed.Elapsed);
             }
         }
         finally
@@ -768,7 +774,7 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private void ShowSaleLotTimes()
+    private void ShowSaleLotTimes(TimeSpan total)
     {
         if (saleLotTimes.Count == 0) return;
         var details = saleLotTimes.Select((lot, i) => "Lô " + (i + 1) + " mất " +
@@ -777,7 +783,18 @@ internal sealed class TapWindow : Form
             (lot.AdbFallbacks > 0 ? " · Chụp lại ADB " + lot.AdbFallbacks + " lần" : string.Empty)).ToArray();
         var slowest = saleLotTimes.IndexOf(saleLotTimes.OrderByDescending(lot => lot.Duration).First());
         status.Text += " " + details[slowest] + ".";
-        saleDetails.SetToolTip(status, string.Join(Environment.NewLine, details));
+        string Seconds(TimeSpan duration) => duration.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây";
+        var lots = TimeSpan.FromTicks(saleLotTimes.Sum(lot => lot.Duration.Ticks));
+        var other = total - saleSetupTime - saleSweepTime.Elapsed - lots;
+        var summary = new List<string> {
+            "Kiểm tra quầy đầu lượt · " + Seconds(saleSetupTime),
+            "Kéo ngang tìm ô · " + Seconds(saleSweepTime.Elapsed),
+            "Thu tiền và đăng các lô · " + Seconds(lots),
+            "Thời gian còn lại · " + Seconds(other)
+        };
+        if (saleTapSession?.UsesInputService == true) summary.Add("ADB dùng dịch vụ chạm trực tiếp của Android.");
+        summary.AddRange(details);
+        saleDetails.SetToolTip(status, string.Join(Environment.NewLine, summary));
     }
 
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
@@ -838,8 +855,10 @@ internal sealed class TapWindow : Form
         status.Text = "Đang kiểm tra quầy bán lúa…";
         try
         {
+            var setup = Stopwatch.StartNew();
             var start = verifiedShop == null ? await ScanSaleStart(serial, token) :
                 (Panel: (WheatSalePanel)null, Size: verifiedShop.PhoneSize, Shop: verifiedShop);
+            saleSetupTime = setup.Elapsed;
             var view = start.Shop;
             if (start.Panel != null)
             {
@@ -901,10 +920,19 @@ internal sealed class TapWindow : Form
         }
         Task<ShopSnapshot> Confirm(ShopSlot slot, CancellationToken ct) =>
             ScanShop(serial, slot, ct, searchingFor: slot.State, confirmOnly: true);
+        async Task<ShopSnapshot> ScanRemaining(ShopSlot previous, CancellationToken ct)
+        {
+            var size = view.PhoneSize;
+            var searchingFor = previous == null || previous.State == ShopSlotState.Sold
+                ? ShopSlotState.Sold : ShopSlotState.Empty;
+            var current = await TryReadSaleScreen(size,
+                frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, ct, phoneSize: size), ct),
+                snapshot => snapshot.GridComplete ||
+                    snapshot.Slots.Any(slot => slot.State != ShopSlotState.Wheat && Eligible(slot)), ct, maxAttempts: 1);
+            return current ?? await ScanShop(serial, previous, ct, searchingFor: searchingFor);
+        }
         return WheatSaleBatch.Run(
-            (previous, ct) => ScanShop(serial, previous, ct,
-                searchingFor: previous == null || previous.State == ShopSlotState.Sold
-                    ? ShopSlotState.Sold : ShopSlotState.Empty),
+            ScanRemaining,
             (slot, size, ct) => {
                 if (!lotTime.IsRunning)
                 {
@@ -933,6 +961,20 @@ internal sealed class TapWindow : Form
     private async Task<ShopMove> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
         CancellationToken token)
     {
+        saleSweepTime.Start();
+        try
+        {
+            return await FindNextShopView(serial, before, revealRight, progress, token);
+        }
+        finally
+        {
+            saleSweepTime.Stop();
+        }
+    }
+
+    private async Task<ShopMove> FindNextShopView(string serial, ShopSnapshot before, bool revealRight, string progress,
+        CancellationToken token)
+    {
         status.Text = progress + (revealRight ? "Đang tìm thêm cột bên phải…" : "Đang tìm thêm cột bên trái…");
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -942,8 +984,18 @@ internal sealed class TapWindow : Form
             var from = ScanPointToPhone(start, before.PhoneSize, before.ScanSize);
             var to = ScanPointToPhone(end, before.PhoneSize, before.ScanSize);
             await Adb.Swipe(serial, from.X, from.Y, to.X, to.Y, 480, token);
-            await Task.Delay(450, token);
-            var after = await ScanShop(serial, null, token, searchingFor: ShopSlotState.Sold);
+            var settle = Stopwatch.StartNew();
+            var distance = Math.Abs(start.X - end.X);
+            var (after, shift) = await ReadSettledShop(before, area, revealRight, distance, settle, token);
+            if (after != null)
+            {
+                if (shift != 0) return new ShopMove(after, shift);
+                continue;
+            }
+
+            var remaining = ShopSettleFrameTimes.Last() - (int)settle.ElapsedMilliseconds;
+            if (remaining > 0) await Task.Delay(remaining, token);
+            after = await ScanShop(serial, null, token, searchingFor: ShopSlotState.Sold);
             if (after.Slots.Length == 0)
             {
                 await Task.Delay(300, token);
@@ -951,10 +1003,42 @@ internal sealed class TapWindow : Form
                 if (after.Slots.Length == 0)
                     throw new InvalidOperationException("Chưa xác nhận được quầy sau khi kéo ngang.");
             }
-            var shift = ShopSweep.MeasureShift(before, after, area, revealRight, Math.Abs(start.X - end.X));
+            shift = ShopSweep.MeasureShift(before, after, area, revealRight, distance);
             if (shift != 0) return new ShopMove(after, shift);
         }
         return null;
+    }
+
+    private async Task<(ShopSnapshot Snapshot, int Shift)> ReadSettledShop(ShopSnapshot before, Rectangle area,
+        bool revealRight, int distance, Stopwatch settle, CancellationToken token)
+    {
+        var source = saleScreen;
+        if (source == null || source.PhoneSize != before.PhoneSize) return default;
+
+        byte[] previous = null;
+        foreach (var time in ShopSettleFrameTimes)
+        {
+            var wait = time - (int)settle.ElapsedMilliseconds;
+            if (wait > 0) await Task.Delay(wait, token);
+            using (var frame = source.TryCapture())
+            {
+                if (frame == null) break;
+                var pixels = await Task.Run(() => ShopImageResampler.Resize(ReadBgra(frame, token), frame.Size,
+                    before.ScanSize, token), token);
+                var stable = previous != null && ShopSweep.HasSettled(previous, pixels, before.ScanSize.Width, area);
+                previous = pixels;
+                if (!stable) continue;
+
+                var samePosition = ShopSweep.HasSettled(before.Pixels, pixels, before.ScanSize.Width, area);
+                if (samePosition && time != ShopSettleFrameTimes.Last()) continue;
+                var view = await Task.Run(() => ReadShopSlots(frame, null, false, ShopSlotState.Sold, token,
+                    phoneSize: before.PhoneSize, normalPixels: pixels), token);
+                if (view.Slots.Length == 0) continue;
+                var shift = ShopSweep.MeasureShift(before, view, area, revealRight, distance);
+                if (shift != 0 || samePosition) return (view, shift);
+            }
+        }
+        return default;
     }
 
     private async Task<ShopSnapshot> SellShopSlot(string serial, ShopSlot slot, Size size, string prefix,

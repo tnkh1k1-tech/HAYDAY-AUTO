@@ -29,7 +29,7 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 - Chọn **Số lượt** từ 1 đến 20 rồi bấm **Bán 10 lúa · 10 xu**. Mặc định là 10 lượt. Với ô **Đã bán**, tool thu tiền rồi đăng lúa ngay vào ô vừa trống. Với ô trống sẵn, tool đăng lúa trực tiếp. Mỗi lô đăng thành công tính một lượt. Khi còn thiếu lượt, tool kéo ngang tìm thêm ô. Nếu màn hình đặt giá đang mở, tool xử lý lô đó trước. Tool chỉ bấm **Đưa ra bán** sau khi xác nhận **Lúa mì**, số lượng **10** và giá **10 xu**.
 - **Bán đến khi đầy** dùng cùng cách thu tiền và đăng lại từng ô như **Bán 10 lúa · 10 xu**. Tool xử lý khung đang thấy trước rồi duyệt các cột còn lại đến khi hết ô phù hợp. Dòng trạng thái hiển thị số ô đã thu tiền và số lô đã đăng. Bấm **Dừng** để kết thúc lượt.
 - Tool gửi thao tác thu tiền, mở ô, chọn lúa và đăng bán qua ADB. Khi đọc được ảnh từ scrcpy, tool thử dùng chung một phiên ADB cho các cú bấm. Tool có thể tạm thu nhỏ cửa sổ điều khiển nếu hai cửa sổ chồng lên nhau. Nếu ảnh chưa xác nhận được thao tác hoặc cửa sổ bị che, tool chụp lại qua ADB. Bấm **Ctrl + Alt + R** để dừng lượt bán. Tool mở lại cửa sổ điều khiển sau khi chạy và hiển thị thời gian cùng số lần xác nhận qua scrcpy nếu đã dùng.
-- Sau khi bán, rê chuột vào dòng kết quả để xem thời gian từng lô, lô có thu tiền và số lần phải chụp lại qua ADB sau khi đã thử đọc ảnh scrcpy.
+- Sau khi bán, rê chuột vào dòng kết quả để xem thời gian kiểm tra đầu lượt, thời gian kéo ngang và thời gian từng lô. Tool ưu tiên đọc các ô từ scrcpy khi quầy đã dừng trượt. Nếu Android hỗ trợ dịch vụ chạm trực tiếp thì phiên ADB dùng dịch vụ đó.
 
 ## Mẫu bán hàng
 
