@@ -82,6 +82,17 @@ internal static partial class ShopSlotDetector
     public static ShopSlot[] FindInPreviousGrid(byte[] rgb, int width, int height, CancellationToken token,
         ShopSlot previousSlot) => FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: true);
 
+    public static bool ShowsActionResult(byte[] rgb, int width, int height, ShopSlot previousSlot, CancellationToken token)
+    {
+        var anchors = new[] { previousSlot };
+        bool HasMatch(Signature shape) => FindMatches(shape, rgb, width, height, anchors, token,
+            usePreviousGrid: true, onlyNear: previousSlot).Length > 0;
+
+        return previousSlot.State == ShopSlotState.Sold
+            ? HasMatch(EmptyLabel) || HasMatch(EmptyLabelCompact)
+            : HasMatch(WheatIcon) || HasMatch(SoldLabel);
+    }
+
     private static ShopSlot[] FindSlots(byte[] rgb, int width, int height, CancellationToken token,
         ShopSlot previousSlot, bool usePreviousGrid)
     {
@@ -120,14 +131,28 @@ internal static partial class ShopSlotDetector
     }
 
     private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
-        ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false, bool usePreviousGrid = false)
+        ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false, bool usePreviousGrid = false,
+        ShopSlot onlyNear = null)
     {
         var requireGrid = !independentSoldSearch && (usePreviousGrid ||
             shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact);
         if (requireGrid && anchors.Length == 0) return Array.Empty<ShopSlot>();
         var minimumScore = independentSoldSearch ? .85 : shape.MinimumScore;
 
-        var masks = CreateMasks(rgb, shape, width * height);
+        var frame = new Rectangle(0, 0, width, height);
+        var radius = onlyNear == null ? 0 : (int)Math.Ceiling(26 * onlyNear.Scale + 4);
+        var maskBounds = frame;
+        if (onlyNear != null)
+        {
+            // Include every pixel a nearby signature could sample, even at the largest compatible scale.
+            var scale = onlyNear.Scale * 1.19;
+            var marginX = radius + (int)Math.Ceiling((shape.Width / 2.0 + Math.Abs(shape.CenterX)) * scale) + 2;
+            var marginY = radius + (int)Math.Ceiling((shape.Height / 2.0 + Math.Abs(shape.CenterY)) * scale) + 2;
+            var center = onlyNear.Center;
+            maskBounds = Rectangle.Intersect(frame, Rectangle.FromLTRB(center.X - marginX, center.Y - marginY,
+                center.X + marginX + 1, center.Y + marginY + 1));
+        }
+        var masks = CreateMasks(rgb, shape, width, maskBounds);
         var matches = new List<ShopSlot>();
         var minWidth = (20 * width + ScanWidth - 1) / ScanWidth;
         var maxWidth = Math.Min(76 * width / ScanWidth, width);
@@ -148,8 +173,8 @@ internal static partial class ShopSlotDetector
 
             var centerX = w / 2 + scale * shape.CenterX;
             var centerY = h / 2 + scale * shape.CenterY;
-            var columns = SearchPositions(width - w, centerX, compatible, horizontal: true);
-            var rows = SearchPositions(height - h, centerY, compatible, horizontal: false);
+            var columns = SearchPositions(width - w, centerX, compatible, horizontal: true, onlyNear, radius);
+            var rows = SearchPositions(height - h, centerY, compatible, horizontal: false, onlyNear, radius);
             foreach (var y in rows)
             foreach (var x in columns)
             {
@@ -196,12 +221,20 @@ internal static partial class ShopSlotDetector
         return amber >= .11 * size && pale >= .25 * size;
     }
 
-    private static int[] SearchPositions(int limit, double centerOffset, ShopSlot[] anchors, bool horizontal)
+    private static int[] SearchPositions(int limit, double centerOffset, ShopSlot[] anchors, bool horizontal,
+        ShopSlot onlyNear, int radius)
     {
         if (anchors == null) return Enumerable.Range(0, limit + 1).ToArray();
 
         var positions = new List<int>();
-        for (var offset = 0; offset <= limit; offset++)
+        var start = 0;
+        if (onlyNear != null)
+        {
+            var center = horizontal ? onlyNear.Center.X : onlyNear.Center.Y;
+            start = Math.Max(start, (int)Math.Ceiling(center - radius - centerOffset));
+            limit = Math.Min(limit, (int)Math.Floor(center + radius - centerOffset));
+        }
+        for (var offset = start; offset <= limit; offset++)
         {
             var center = (int)Math.Round(offset + centerOffset);
             foreach (var anchor in anchors)
@@ -217,12 +250,14 @@ internal static partial class ShopSlotDetector
         return positions.ToArray();
     }
 
-    private static Tuple<byte[], byte[]> CreateMasks(byte[] rgb, Signature shape, int size)
+    private static Tuple<byte[], byte[]> CreateMasks(byte[] rgb, Signature shape, int width, Rectangle bounds)
     {
-        var first = new byte[size];
-        var second = new byte[size];
-        for (var index = 0; index < size; index++)
+        var first = new byte[rgb.Length / 3];
+        var second = new byte[first.Length];
+        for (var y = bounds.Top; y < bounds.Bottom; y++)
+        for (var x = bounds.Left; x < bounds.Right; x++)
         {
+            var index = y * width + x;
             var pixel = 3 * index;
             var r = rgb[pixel];
             var g = rgb[pixel + 1];

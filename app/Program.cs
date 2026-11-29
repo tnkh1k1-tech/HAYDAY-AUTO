@@ -27,7 +27,7 @@ internal static class Program
 
 internal sealed class TapWindow : Form
 {
-    private static readonly int[] SaleFrameDelays = { 0, 30, 45, 50, 60, 85 };
+    private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260 };
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
     private readonly CheckBox direct = new CheckBox {
@@ -116,7 +116,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v42";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v43";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -603,6 +603,8 @@ internal sealed class TapWindow : Form
         var collecting = searchingFor == ShopSlotState.Sold;
         if (!showPreview && previousSlot != null)
         {
+            if (quickOnly && !ShopSlotDetector.ShowsActionResult(normalPixels, normal.Width, normal.Height, previousSlot, token))
+                return null;
             var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
                 .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
             var nearbyView = new ShopSnapshot(screen, nearby, normal, normalPixels);
@@ -698,15 +700,19 @@ internal sealed class TapWindow : Form
     {
         var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
         if (saleScreen == null) return await saleCapture.Tap(serial, point.X, point.Y, token);
+        await TapSalePoint(serial, point, token);
+        return null;
+    }
 
-        if (!triedSaleTapSession)
+    private async Task TapSalePoint(string serial, Point point, CancellationToken token)
+    {
+        if (saleScreen != null && !triedSaleTapSession)
         {
             triedSaleTapSession = true;
             saleTapSession = await Adb.TapSession.TryOpen(serial, token);
         }
         if (saleTapSession != null) await saleTapSession.Tap(point.X, point.Y, token);
         else await Adb.Tap(serial, point.X, point.Y, token);
-        return null;
     }
 
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
@@ -787,10 +793,12 @@ internal sealed class TapWindow : Form
 
         var attempts = shortenSaleProbe ? Math.Min(4, maxAttempts) : maxAttempts;
         var consecutiveRechecks = 0;
+        var clock = Stopwatch.StartNew();
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            await Task.Delay(SaleFrameDelays[attempt], token);
+            var wait = SaleFrameTimes[attempt] - (int)clock.ElapsedMilliseconds;
+            if (wait > 0) await Task.Delay(wait, token);
             using (var frame = source.TryCapture())
             {
                 if (frame == null) break;
@@ -1023,8 +1031,11 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Màn hình chưa xác nhận đang chọn Lúa mì.");
     }
 
-    private static Task TapSaleControl(string serial, Point point, Size size, CancellationToken token) =>
-        TapScanPoint(serial, point, size, WheatSaleDetector.ScanWidth, token);
+    private Task TapSaleControl(string serial, Point point, Size size, CancellationToken token)
+    {
+        var width = WheatSaleDetector.ScanWidth;
+        return TapSalePoint(serial, ScanPointToPhone(point, size, new Size(width, ScanHeight(size, width))), token);
+    }
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
         bool knownLayoutOnly)
@@ -1061,13 +1072,16 @@ internal sealed class TapWindow : Form
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
         bool adbOnly = false)
     {
-        if (!afterAdjustment && !adbOnly)
+        var clock = Stopwatch.StartNew();
+        if (!adbOnly)
         {
             var probes = 0;
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2)).Panel,
-                panel => !requireWheat || panel.CanPublish, token,
-                verifyOnAdb: requireWheat ? (Func<WheatSalePanel, bool>)(panel => panel.NeedsPriceVerification) : null);
+                panel => !(requireWheat || afterAdjustment) || panel.CanPublish, token,
+                maxAttempts: afterAdjustment ? 4 : 6,
+                verifyOnAdb: requireWheat && !afterAdjustment
+                    ? (Func<WheatSalePanel, bool>)(panel => panel.NeedsPriceVerification) : null);
             if (fastPanel != null) return (fastPanel, expectedSize);
         }
 
@@ -1079,7 +1093,10 @@ internal sealed class TapWindow : Form
             if (captured == null)
             {
                 if (afterAdjustment)
-                    await Task.Delay(attempt == 0 ? 125 : 200, token);
+                {
+                    var wait = attempt == 0 ? 125 - (int)clock.ElapsedMilliseconds : 200;
+                    if (wait > 0) await Task.Delay(wait, token);
+                }
                 else
                     await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
             }
