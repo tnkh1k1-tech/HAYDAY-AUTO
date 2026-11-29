@@ -8,6 +8,8 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
 3. Kiểm tra `adb devices -l` và kết nối scrcpy với điện thoại.
 
+Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 10 xu**, **Bán đến khi đầy** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
+
 ## Lưu và dùng lại bản ghi
 
 - Tool tự lưu bản đang làm. Khi mở lại, danh sách bước và thời gian chờ được nạp lại.

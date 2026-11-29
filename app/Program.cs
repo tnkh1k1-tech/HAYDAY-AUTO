@@ -44,6 +44,9 @@ internal sealed class TapWindow : Form
     private readonly Button openEmptySlot = ButtonFor("Mở ô trống");
     private readonly Button sellWheat = ButtonFor("Bán 10 lúa · 10 xu");
     private readonly Button fillShop = ButtonFor("Bán đến khi đầy");
+    private readonly CheckBox toolsToggle = new CheckBox {
+        Text = "Công cụ", Appearance = Appearance.Button, AutoSize = true, Padding = new Padding(4, 0, 4, 0)
+    };
     private readonly Button saveSalePreset = ButtonFor("Lưu mẫu bán");
     private readonly Button runSalePreset = ButtonFor("Chạy mẫu bán");
     private readonly NumericUpDown delay = new NumericUpDown {
@@ -95,32 +98,43 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v32";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v33";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(1020, 650);
-        MinimumSize = new Size(730, 475);
+        Size = new Size(900, 500);
+        MinimumSize = new Size(730, 430);
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
 
-        var top = new FlowLayoutPanel {
+        var connection = new FlowLayoutPanel {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(9, 8, 8, 4)
+        };
+        connection.Controls.AddRange(new Control[] { devices, detect, toolsToggle });
+
+        var sales = new FlowLayoutPanel {
+            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(9, 0, 8, 4)
         };
         var wheatControls = new FlowLayoutPanel {
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty
         };
         wheatControls.Controls.AddRange(new Control[] {
-            sellWheat, new Label { AutoSize = true, Margin = new Padding(4, 7, 0, 0), Text = "Số lượt" }, saleRepeats
+            new Label { AutoSize = true, Margin = new Padding(3, 7, 0, 0), Text = "Số lượt" }, saleRepeats, sellWheat
         });
-        top.Controls.AddRange(new Control[] {
-            devices, detect, direct, capture, tap, play, stop,
+        sales.Controls.AddRange(new Control[] { wheatControls, fillShop, stop });
+
+        var tools = new FlowLayoutPanel {
+            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(9, 4, 8, 4), Visible = false
+        };
+        tools.Controls.AddRange(new Control[] {
+            scanShop, openEmptySlot, capture, direct, tap, play,
             new Label { AutoSize = true, Margin = new Padding(7, 7, 0, 0), Text = "Chờ giữa các điểm (ms)" }, delay,
-            scanShop, openEmptySlot, wheatControls, fillShop
         });
 
-        var hint = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(10, 3, 10, 0),
+        var hint = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(10, 3, 10, 0), Visible = false,
             Text = "Ctrl + Alt + R để bật hoặc dừng ghi trong scrcpy. Có thể ghi cả bấm và kéo chuột." };
-        var side = new Panel { Dock = DockStyle.Right, Width = 248, Padding = new Padding(8, 0, 8, 0) };
+        var side = new Panel { Dock = DockStyle.Right, Width = 248, Padding = new Padding(8, 0, 8, 0), Visible = false };
         var actions = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 114, ColumnCount = 2, RowCount = 3 };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -139,7 +153,16 @@ internal sealed class TapWindow : Form
         Controls.Add(status);
         Controls.Add(recordingStatus);
         Controls.Add(hint);
-        Controls.Add(top);
+        Controls.Add(tools);
+        Controls.Add(sales);
+        Controls.Add(connection);
+
+        toolsToggle.CheckedChanged += (sender, args) => {
+            SuspendLayout();
+            tools.Visible = hint.Visible = side.Visible = toolsToggle.Checked;
+            ResumeLayout(performLayout: true);
+            preview.Invalidate();
+        };
 
         Shown += async (sender, args) => {
             var restored = RestoreRecording();
@@ -179,7 +202,7 @@ internal sealed class TapWindow : Form
             lastSalePanel = default;
             saleCapture = new AdbSaleCapture();
             ReplaceImage(null);
-            if (Device != null) status.Text = "Đã nhận điện thoại " + Device + ". Mở game rồi bấm Bật ghi.";
+            if (Device != null) status.Text = "Đã nhận điện thoại " + Device + ".";
         };
         preview.MouseClick += (sender, args) => Mark(args);
         preview.Paint += (sender, args) => DrawPreview(args.Graphics);
@@ -1080,7 +1103,7 @@ internal sealed class TapWindow : Form
 
     private void Mark(MouseEventArgs args)
     {
-        if (active != null || image == null || shopPreviewSlots != null || args.Button != MouseButtons.Left)
+        if (!toolsToggle.Checked || active != null || image == null || shopPreviewSlots != null || args.Button != MouseButtons.Left)
             return;
         var point = ScreenCoordinates.ToPhone(args.Location, ScreenCoordinates.Fit(preview.ClientSize, image.Size), image.Size);
         if (!point.HasValue)
@@ -1102,7 +1125,8 @@ internal sealed class TapWindow : Form
     {
         if (image == null)
         {
-            TextRenderer.DrawText(graphics, "Chưa có ảnh", Font, preview.ClientRectangle, Color.WhiteSmoke,
+            var message = toolsToggle.Checked ? "Chưa có ảnh" : "Mở quầy bán hàng trong scrcpy để bắt đầu.";
+            TextRenderer.DrawText(graphics, message, Font, preview.ClientRectangle, Color.WhiteSmoke,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }
@@ -1120,6 +1144,7 @@ internal sealed class TapWindow : Form
                 }
             return;
         }
+        if (!toolsToggle.Checked) return;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using (var trail = new Pen(Color.Gold, 2))
         for (var i = 0; i < steps.Count; i++)
