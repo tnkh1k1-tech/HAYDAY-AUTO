@@ -27,6 +27,7 @@ internal static class Program
 
 internal sealed class TapWindow : Form
 {
+    private static readonly int[] SaleFrameDelays = { 0, 30, 45, 50, 60, 85 };
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
     private readonly CheckBox direct = new CheckBox {
@@ -106,7 +107,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v38";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v39";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -758,7 +759,8 @@ internal sealed class TapWindow : Form
         var attempts = shortenSaleProbe ? Math.Min(4, maxAttempts) : maxAttempts;
         for (var attempt = 0; attempt < attempts; attempt++)
         {
-            await Task.Delay(attempt == 0 ? 20 : 50, token);
+            token.ThrowIfCancellationRequested();
+            await Task.Delay(SaleFrameDelays[attempt], token);
             using (var frame = source.TryCapture())
             {
                 if (frame == null) break;
@@ -1005,11 +1007,12 @@ internal sealed class TapWindow : Form
     private static Task TapSaleControl(string serial, Point point, Size size, CancellationToken token) =>
         TapScanPoint(serial, point, size, WheatSaleDetector.ScanWidth, token);
 
-    private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous)
+    private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
+        bool knownLayoutOnly)
     {
         var width = WheatSaleDetector.ScanWidth;
         var height = ScanHeight(phoneSize, width);
-        return WheatSaleDetector.Find(ReadRgb(frame, width, height, token), width, height, token, previous);
+        return WheatSaleDetector.Find(ReadRgb(frame, width, height, token), width, height, token, previous, knownLayoutOnly);
     }
 
     private async Task<(WheatSalePanel Panel, Size Size, ShopSnapshot Shop)> ScanSaleStart(string serial,
@@ -1026,11 +1029,11 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
-        Size? phoneSize = null, bool useLayoutHint = true)
+        Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false)
     {
         var size = phoneSize ?? frame.Size;
         var layoutHint = useLayoutHint && size == lastSalePanel.Size ? lastSalePanel.Panel : null;
-        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint), token);
+        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
@@ -1041,8 +1044,9 @@ internal sealed class TapWindow : Form
     {
         if (!afterAdjustment && !adbOnly)
         {
+            var probes = 0;
             var fastPanel = await TryReadSaleScreen(expectedSize,
-                async frame => (await InspectSalePanel(frame, token, expectedSize)).Panel,
+                async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2)).Panel,
                 panel => !requireWheat || panel.CanPublish, token);
             if (fastPanel != null) return (fastPanel, expectedSize);
         }

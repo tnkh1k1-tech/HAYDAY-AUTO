@@ -30,13 +30,17 @@ internal static partial class WheatSaleDetector
     private const double CloseY = 48.5;
 
     public static WheatSalePanel Find(byte[] rgb, int width, int height, CancellationToken token,
-        WheatSalePanel previous = null)
+        WheatSalePanel previous = null, bool knownLayoutOnly = false)
     {
         token.ThrowIfCancellationRequested();
+        var hasKnownCloseButton = previous != null && HasCloseButton(rgb, width, height, previous.Layout);
+        if (knownLayoutOnly && !hasKnownCloseButton) return null;
+
         var frame = new SaleFrame(rgb, width, height);
-        if (previous != null && HasCloseButton(rgb, width, height, previous.Layout) &&
-            frame.HasPublishButton(previous.Layout) && frame.Match(previous.Layout, Publish, 0, 0, out _) > .89)
+        if (hasKnownCloseButton && frame.HasPublishButton(previous.Layout) &&
+            frame.Match(previous.Layout, Publish, 0, 0, out _, minimumScore: .89) > .89)
             return ReadPanel(frame, previous.Layout);
+        if (knownLayoutOnly) return null;
 
         Transform? best = null;
         var bestScore = .89;
@@ -49,7 +53,7 @@ internal static partial class WheatSaleDetector
             {
                 var map = new Transform(x, y, initialScale * (1 + .012 * n));
                 if (!frame.HasPublishButton(map)) continue;
-                var value = frame.Match(map, Publish, 0, 0, out var shiftY);
+                var value = frame.Match(map, Publish, 0, 0, out var shiftY, minimumScore: bestScore);
                 if (value <= bestScore) continue;
                 bestScore = value;
                 best = new Transform(x, y, map.Scale * (402 + shiftY) / 402);
@@ -60,7 +64,7 @@ internal static partial class WheatSaleDetector
 
     private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout)
     {
-        var selected = frame.Match(layout, WheatTitle, 0, 0, out _) >= .88;
+        var selected = frame.Match(layout, WheatTitle, 0, 0, out _, minimumScore: .88) >= .88;
         return new WheatSalePanel {
             Layout = layout,
             Publish = layout.At(581, 449),
@@ -68,10 +72,10 @@ internal static partial class WheatSaleDetector
             PricePlus = layout.At(662, 212),
             LowerPrice = layout.At(547, 257),
             WheatSelected = selected,
-            QuantityTen = frame.Match(layout, QuantityTen, 0, 0, out _,
-                new Rectangle(527, 124, 7, 22), new Rectangle(583, 123, 6, 19)) >= .92,
-            PriceTen = frame.Match(layout, PriceTen, 0, 0, out _,
-                new Rectangle(546, 201, 24, 25), new Rectangle(602, 201, 6, 18)) >= .92,
+            QuantityTen = selected && frame.Match(layout, QuantityTen, 0, 0, out _,
+                new Rectangle(527, 124, 7, 22), new Rectangle(583, 123, 6, 19), minimumScore: .92) >= .92,
+            PriceTen = selected && frame.Match(layout, PriceTen, 0, 0, out _,
+                new Rectangle(546, 201, 24, 25), new Rectangle(602, 201, 6, 18), minimumScore: .92) >= .92,
             CanIncreaseQuantity = frame.IsGoldButton(layout, 661, 137),
             CanIncreasePrice = frame.IsGoldButton(layout, 662, 212),
             CanLowerPrice = frame.IsGoldButton(layout, 547, 257),
@@ -86,7 +90,7 @@ internal static partial class WheatSaleDetector
         foreach (var y in new[] { 0, 80, 161, 243, 320 })
         foreach (var x in new[] { 0, 100, 202 })
         {
-            var score = frame.Match(layout, WheatItem, x, y, out _);
+            var score = frame.Match(layout, WheatItem, x, y, out _, minimumScore: .85);
             if (score >= .85) matches.Add(Tuple.Create(layout.At(190 + x, 129 + y), score));
         }
         var best = matches.OrderByDescending(match => match.Item2).Take(2).ToArray();
@@ -225,16 +229,19 @@ internal static partial class WheatSaleDetector
         }
 
         public double Match(Transform map, Shape shape, int x, int y, out int shiftY,
-            Rectangle before = default, Rectangle after = default)
+            Rectangle before = default, Rectangle after = default, double minimumScore = 0)
         {
             var best = 0.0;
             shiftY = 0;
             var color = shape.IsWheat ? Wheat : Ink;
+            var minimumForeground = Math.Max(0, (int)Math.Ceiling((minimumScore - .45) * (shape.Foreground.Length / 2) / .55 - 1e-9));
             for (var dy = -3; dy <= 3; dy++)
             for (var dx = -3; dx <= 3; dx++)
             {
-                var score = .55 * Fraction(map, shape.Foreground, x + dx, y + dy, color, true) +
-                    .45 * Fraction(map, shape.Background, x + dx, y + dy, color, false);
+                var foreground = Fraction(map, shape.Foreground, x + dx, y + dy, color, true, minimumForeground);
+                if (foreground < 0 || .55 * foreground + .45 + 1e-9 < Math.Max(best, minimumScore)) continue;
+                var score = .55 * foreground + .45 * Fraction(map, shape.Background, x + dx, y + dy, color, false);
+                if (score < minimumScore) continue;
                 if (score <= best || (!before.IsEmpty && InkFraction(map, before, x + dx, y + dy) > .08) ||
                     (!after.IsEmpty && InkFraction(map, after, x + dx, y + dy) > .19)) continue;
                 if (shape == PriceTen && !HasZeroStrokes(map, x + dx, y + dy)) continue;
@@ -264,11 +271,15 @@ internal static partial class WheatSaleDetector
             return (double)ink / samples;
         }
 
-        private double Fraction(Transform map, short[] samples, int dx, int dy, byte color, bool present)
+        private double Fraction(Transform map, short[] samples, int dx, int dy, byte color, bool present, int minimum = 0)
         {
             var hits = 0;
+            var missesRemaining = samples.Length / 2 - minimum;
             for (var i = 0; i < samples.Length; i += 2)
+            {
                 if (PixelMatches(map.At(samples[i] + dx, samples[i + 1] + dy), color, present)) hits++;
+                else if (--missesRemaining < 0) return -1;
+            }
             return (2.0 * hits) / samples.Length;
         }
 
