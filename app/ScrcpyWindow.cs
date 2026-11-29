@@ -18,6 +18,7 @@ internal static class ScrcpyWindow
     private const uint KeyM = 0x4D;
     private const uint KeyR = 0x52;
     private const uint RootWindow = 2;
+    private const uint PreviousWindow = 3;
 
     public static void EnableDpiAwareness()
     {
@@ -80,6 +81,35 @@ internal static class ScrcpyWindow
 
     private static IntPtr FindWindowForReplay()
     {
+        var window = FindSingleVisibleWindow();
+        if (window == IntPtr.Zero)
+            throw new InvalidOperationException("Hãy mở một cửa sổ scrcpy để phát lại thao tác kéo.");
+        return window;
+    }
+
+    public static IntPtr TryFocusSingleWindow()
+    {
+        var window = FindSingleVisibleWindow();
+        if (window == IntPtr.Zero || IsIconic(window)) return IntPtr.Zero;
+        return GetForegroundWindow() == window || SetForegroundWindow(window) ? window : IntPtr.Zero;
+    }
+
+    public static bool IsUncovered(IntPtr window, Rectangle imageBounds)
+    {
+        if (GetForegroundWindow() != window || IsIconic(window) ||
+            !TryClientBounds(window, out var client) || !client.Contains(imageBounds)) return false;
+
+        for (var above = GetWindow(window, PreviousWindow); above != IntPtr.Zero; above = GetWindow(above, PreviousWindow))
+        {
+            if (!IsWindowVisible(above) || IsIconic(above) || !GetWindowRect(above, out var bounds)) continue;
+            if (!imageBounds.IntersectsWith(Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))) continue;
+            if (DwmGetWindowAttribute(above, 14, out var cloaked, sizeof(int)) != 0 || cloaked == 0) return false;
+        }
+        return true;
+    }
+
+    private static IntPtr FindSingleVisibleWindow()
+    {
         var candidates = new List<IntPtr>();
         foreach (var process in Process.GetProcessesByName("scrcpy"))
         {
@@ -90,9 +120,7 @@ internal static class ScrcpyWindow
                     candidates.Add(window);
             }
         }
-        if (candidates.Count != 1)
-            throw new InvalidOperationException("Hãy mở một cửa sổ scrcpy để phát lại thao tác kéo.");
-        return candidates[0];
+        return candidates.Count == 1 ? candidates[0] : IntPtr.Zero;
     }
 
     public static bool CanSendMouse(IntPtr window, Rectangle client, Point target)
@@ -135,6 +163,9 @@ internal static class ScrcpyWindow
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect rectangle);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);

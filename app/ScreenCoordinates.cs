@@ -31,4 +31,25 @@ internal static class ScreenCoordinates
     public static Point ToDesktop(Point point, Rectangle imageBounds, Size image) =>
         new Point(imageBounds.Left + (int)((2L * point.X + 1) * imageBounds.Width / (2L * image.Width)),
                   imageBounds.Top + (int)((2L * point.Y + 1) * imageBounds.Height / (2L * image.Height)));
+
+    public static bool FramesMatch(Color[] reference, Color[] window)
+    {
+        if (reference.Length == 0 || reference.Length != window.Length) return false;
+        var distance = 0;
+        var similar = 0;
+        var min = 765;
+        var max = 0;
+        for (var i = 0; i < reference.Length; i++)
+        {
+            var a = reference[i];
+            var b = window[i];
+            var difference = Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+            distance += difference;
+            if (difference <= 78) similar++;
+            var brightness = a.R + a.G + a.B;
+            min = Math.Min(min, brightness);
+            max = Math.Max(max, brightness);
+        }
+        return max - min >= 150 && similar * 100 >= reference.Length * 86 && distance <= reference.Length * 42;
+    }
 }

@@ -99,20 +99,17 @@ internal static class WheatSaleBatch
                 snapshot = await scan(target, token);
             }
             RequireSameScreen(snapshot, screenSize);
-
-            var sameSlot = snapshot.Slots.FirstOrDefault(slot => ShopSlotDetector.IsSameSlot(target, slot));
-            if (sameSlot != null)
-            {
-                var confirmed = target.State == ShopSlotState.Sold
-                    ? sameSlot.State == ShopSlotState.Empty
-                    : sameSlot.State == ShopSlotState.Wheat || sameSlot.State == ShopSlotState.Sold;
-                if (confirmed) return snapshot;
-            }
+            if (ConfirmsAction(snapshot, target)) return snapshot;
         }
         throw new InvalidOperationException(target.State == ShopSlotState.Sold
             ? "Chưa xác nhận ô vừa thu tiền đã trống. Anh kiểm tra quầy trước khi tiếp tục."
             : "Chưa xác nhận được lô vừa đăng. Anh kiểm tra quầy trước khi tiếp tục.");
     }
+
+    public static bool ConfirmsAction(ShopSnapshot snapshot, ShopSlot target) =>
+        snapshot.Slots.Any(slot => ShopSlotDetector.IsSameSlot(target, slot) &&
+            (target.State == ShopSlotState.Sold ? slot.State == ShopSlotState.Empty :
+                slot.State == ShopSlotState.Wheat || slot.State == ShopSlotState.Sold));
 
     private static async Task<ShopSnapshot> ScanSameScreen(
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
