@@ -17,7 +17,8 @@ internal sealed class WheatSalePanel
     public bool CanIncreaseQuantity { get; set; }
     public bool CanIncreasePrice { get; set; }
     public bool CanLowerPrice { get; set; }
-    public bool CanPublish => WheatSelected && QuantityTen && PriceTen && !CanIncreaseQuantity;
+    public bool PublishEnabled { get; set; }
+    public bool CanPublish => PublishEnabled && WheatSelected && QuantityTen && PriceTen && !CanIncreaseQuantity;
 }
 
 internal static partial class WheatSaleDetector
@@ -39,7 +40,7 @@ internal static partial class WheatSaleDetector
             for (var n = -12; n <= 12; n++)
             {
                 var map = new Transform(x, y, initialScale * (1 + .012 * n));
-                if (!frame.IsGoldButton(map, 581, 450)) continue;
+                if (!frame.HasPublishButton(map)) continue;
                 var value = frame.Match(map, Publish, 0, 0, out var shiftY);
                 if (value <= bestScore) continue;
                 bestScore = value;
@@ -63,6 +64,7 @@ internal static partial class WheatSaleDetector
             CanIncreaseQuantity = frame.IsGoldButton(layout, 661, 137),
             CanIncreasePrice = frame.IsGoldButton(layout, 662, 212),
             CanLowerPrice = frame.IsGoldButton(layout, 547, 257),
+            PublishEnabled = frame.IsGoldButton(layout, 581, 450),
             WheatItem = selected ? (Point?)null : FindWheatItem(frame, layout)
         };
     }
@@ -89,7 +91,9 @@ internal static partial class WheatSaleDetector
             var pixel = 3 * i;
             var r = rgb[pixel];
             var g = rgb[pixel + 1];
-            mask[i] = r >= 212 && g <= 105 && rgb[pixel + 2] <= 100 && r - g >= 112;
+            var b = rgb[pixel + 2];
+            // The Android status bar can darken the upper half of the close button.
+            mask[i] = r >= 120 && g <= 124 && b <= 124 && r - g >= 61 && r - b >= 55 && Math.Abs(g - b) <= 35;
         }
         var queue = new int[mask.Length];
         for (var i = 0; i < mask.Length; i++)
@@ -152,6 +156,7 @@ internal static partial class WheatSaleDetector
         private const byte Ink = 1;
         private const byte Wheat = 2;
         private const byte Gold = 4;
+        private const byte Gray = 8;
         private readonly int width, height;
         private readonly byte[] colors;
         private static readonly Rectangle ZeroLeftStroke = new Rectangle(588, 210, 3, 8);
@@ -171,15 +176,22 @@ internal static partial class WheatSaleDetector
                 if (r < 140 && g < 135 && b < 130) colors[i] |= Ink;
                 if (r > 204 && g > 154 && b < 119 && g - b > 45 && r - b > 88) colors[i] |= Wheat;
                 if (r > 190 && g > 130 && b < 110) colors[i] |= Gold;
+                if (r >= 132 && r <= 242 && Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 18)
+                    colors[i] |= Gray;
             }
         }
 
-        public bool IsGoldButton(Transform map, int x, int y)
+        public bool HasPublishButton(Transform map) =>
+            IsGoldButton(map, 581, 450) || HasButtonColor(map, 581, 450, Gray);
+
+        public bool IsGoldButton(Transform map, int x, int y) => HasButtonColor(map, x, y, Gold);
+
+        private bool HasButtonColor(Transform map, int x, int y, byte color)
         {
             var hits = 0;
             for (var dy = -12; dy <= 12; dy += 4)
             for (var dx = -12; dx <= 12; dx += 4)
-                if (PixelMatches(map.At(x + dx, y + dy), Gold, true)) hits++;
+                if (PixelMatches(map.At(x + dx, y + dy), color, true)) hits++;
             return hits >= 13;
         }
 

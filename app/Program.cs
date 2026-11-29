@@ -79,7 +79,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v10";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v11";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -503,7 +503,7 @@ internal sealed class TapWindow : Form
                 throw new InvalidOperationException("Chưa nhận diện được Lúa mì trong các ô nguyên liệu đang hiển thị.");
             status.Text = "Đang chọn Lúa mì…";
             await TapSaleControl(serial, screen.Panel.WheatItem.Value, screen.Size, token);
-            screen = await WaitForSalePanel(serial, token);
+            screen = await WaitForSalePanel(serial, token, requireWheat: true);
         }
         RequireWheat(screen.Panel);
 
@@ -558,15 +558,18 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private static async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, CancellationToken token)
+    private static async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, CancellationToken token,
+        bool requireWheat = false)
     {
         for (var i = 0; i < 4; i++)
         {
             await Task.Delay(200, token);
             var screen = await ScanSalePanel(serial, token);
-            if (screen.Panel != null) return screen;
+            if (screen.Panel != null && (!requireWheat || screen.Panel.WheatSelected)) return screen;
         }
-        throw new InvalidOperationException("Chưa nhận diện được màn hình Đưa ra bán. Anh kiểm tra quầy trong scrcpy.");
+        throw new InvalidOperationException(requireWheat
+            ? "Đã bấm chọn Lúa mì nhưng chưa xác nhận được mặt hàng trên màn hình đặt giá."
+            : "Chưa nhận diện được màn hình đặt hàng bán. Anh kiểm tra quầy trong scrcpy.");
     }
 
     private Task Replay(RecordedStep[] sequence, CancellationToken token) =>
