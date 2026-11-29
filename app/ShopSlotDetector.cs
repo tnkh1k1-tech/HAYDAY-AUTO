@@ -35,13 +35,17 @@ internal static partial class ShopSlotDetector
         var anchors = previousSlot == null ? initial : initial.Concat(new[] { previousSlot }).ToArray();
         var sold = FindMatches(SoldLabel, rgb, width, height, anchors, token)
             .Where(item => !initial.Any(slot => IsSameSlot(slot, item)));
-        return initial.Concat(sold).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
+        var known = initial.Concat(sold).ToArray();
+        var additionalEmpty = FindMatches(EmptyLabelCompact, rgb, width, height, known, token)
+            .Where(item => !known.Any(slot => IsSameSlot(slot, item)));
+        return known.Concat(additionalEmpty).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
     }
 
     private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
         ShopSlot[] anchors, CancellationToken token)
     {
-        if (shape.State == ShopSlotState.Sold && anchors.Length == 0) return Array.Empty<ShopSlot>();
+        var requireGrid = shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact;
+        if (requireGrid && anchors.Length == 0) return Array.Empty<ShopSlot>();
 
         var masks = CreateMasks(rgb, shape, width * height);
         var matches = new List<ShopSlot>();
@@ -50,7 +54,7 @@ internal static partial class ShopSlotDetector
             token.ThrowIfCancellationRequested();
             var h = (int)Math.Round((double)w * shape.Height / shape.Width);
             var scale = (double)w / shape.Width;
-            if (shape.State == ShopSlotState.Sold && !anchors.Any(anchor => SimilarScale(anchor, scale)))
+            if (requireGrid && !anchors.Any(anchor => SimilarScale(anchor, scale)))
                 continue;
             var primary = Offsets(shape.Primary, width, w, h);
             var secondary = Offsets(shape.Secondary, width, w, h);
@@ -69,8 +73,7 @@ internal static partial class ShopSlotDetector
 
                 var center = new Point((int)Math.Round(x + w / 2 + scale * shape.CenterX),
                     (int)Math.Round(y + h / 2 + scale * shape.CenterY));
-                if (shape.State == ShopSlotState.Sold &&
-                    !anchors.Any(anchor => IsNearbySlotInGrid(anchor, center, scale))) continue;
+                if (requireGrid && !anchors.Any(anchor => IsNearbySlotInGrid(anchor, center, scale))) continue;
                 matches.Add(new ShopSlot(shape.State, center, scale, score));
             }
         }
