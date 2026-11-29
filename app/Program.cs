@@ -50,7 +50,7 @@ internal sealed class TapWindow : Form
         Minimum = 250, Maximum = 10000, Increment = 250, Value = 2000, Width = 72
     };
     private readonly NumericUpDown saleRepeats = new NumericUpDown {
-        Minimum = 1, Maximum = 10, Value = 1, Width = 52, AccessibleName = "Số lượt bán lúa"
+        Minimum = 1, Maximum = 20, Value = 10, Width = 52, AccessibleName = "Số lượt bán lúa"
     };
     private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
@@ -95,7 +95,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v31";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v32";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
