@@ -110,7 +110,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v40";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v41";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -197,8 +197,8 @@ internal sealed class TapWindow : Form
         openFile.Click += (sender, args) => OpenNamedRecording();
         scanShop.Click += async (sender, args) => await Run(token => CheckShop(false, token));
         openEmptySlot.Click += async (sender, args) => await Run(token => CheckShop(true, token));
-        sellWheat.Click += async (sender, args) => await Run(token => RunSale(SellWheat, token));
-        fillShop.Click += async (sender, args) => await Run(token => RunSale(FillShop, token));
+        sellWheat.Click += async (sender, args) => await Run(token => RunSale(ct => SellWheat((int)saleRepeats.Value, ct), token));
+        fillShop.Click += async (sender, args) => await Run(token => RunSale(ct => SellWheat(null, ct), token));
         saveSalePreset.Click += (sender, args) => SavePreset(salePresetStore, "bán hàng");
         runSalePreset.Click += async (sender, args) => await Run(token => ReplayPreset(salePresetStore,
             "Chưa có mẫu bán. Mở bản ghi bán hàng rồi bấm Lưu mẫu bán.", token));
@@ -808,14 +808,14 @@ internal sealed class TapWindow : Form
                 phoneSize: size, quickOnly: previous != null), token), confirmed, token,
             maxAttempts: previous == null ? 2 : 6);
 
-    private async Task SellWheat(CancellationToken token)
+    private async Task SellWheat(int? lotLimit, CancellationToken token)
     {
-        var repeats = (int)saleRepeats.Value;
         var serial = Device;
         var collected = 0;
         var completed = 0;
         var listed = new ShopListingHistory();
-        string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + completed + "/" + repeats + " lô. ";
+        string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + completed +
+            (lotLimit.HasValue ? "/" + lotLimit.Value : string.Empty) + " lô. ";
 
         status.Text = "Đang kiểm tra quầy bán lúa…";
         try
@@ -848,12 +848,12 @@ internal sealed class TapWindow : Form
                 (before, right, ct) => MoveShop(serial, before, right, Progress(), ct),
                 (initial, offset, ct) => ProcessShopView(serial, initial, offset, listed, Progress,
                     collected, completed, count => collected = count, count => completed = count, ct,
-                    repeats - completed, collectAndRefill: true),
-                token, current => completed >= repeats || current.Slots.Length == 0, rightFirst: true);
+                    (lotLimit ?? int.MaxValue) - completed),
+                token, current => completed == lotLimit || current.Slots.Length == 0, rightFirst: true);
 
-            if (!closing) status.Text = completed == repeats ? Progress() : Progress() + (finalView.Slots.Length == 0
-                ? "Hãy mở quầy bán hàng rồi thử lại."
-                : "Chưa thấy thêm ô trống để bán trong quầy.");
+            if (!closing && completed == lotLimit) status.Text = Progress();
+            else if (!closing) status.Text = Progress() + (finalView.Slots.Length == 0
+                ? "Hãy mở quầy bán hàng rồi thử lại." : "Chưa thấy thêm ô phù hợp để bán trong quầy.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -865,9 +865,9 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private async Task<ShopSnapshot> ProcessShopView(string serial, ShopSnapshot view, int offset, ShopListingHistory listed,
+    private Task<ShopSnapshot> ProcessShopView(string serial, ShopSnapshot view, int offset, ShopListingHistory listed,
         Func<string> progress, int collected, int posted, Action<int> reportCollected, Action<int> reportPosted,
-        CancellationToken token, int remaining = int.MaxValue, bool collectAndRefill = false)
+        CancellationToken token, int remaining)
     {
         bool Eligible(ShopSlot slot) => listed.CanProcess(slot, offset);
         var lotTime = new Stopwatch();
@@ -875,27 +875,16 @@ internal sealed class TapWindow : Form
         var lotCollected = false;
         Task<ShopSnapshot> Collect(ShopSlot slot, Size size, CancellationToken ct)
         {
-            if (collectAndRefill)
-            {
-                startingMisses = saleFrameMisses;
-                lotCollected = true;
-                lotTime.Restart();
-            }
+            startingMisses = saleFrameMisses;
+            lotCollected = true;
+            lotTime.Restart();
             return CollectShopSlot(serial, slot, size, progress(), ct);
         }
         Task<ShopSnapshot> Confirm(ShopSlot slot, CancellationToken ct) =>
             ScanShop(serial, slot, ct, searchingFor: slot.State, confirmOnly: true);
-        if (!collectAndRefill && view.Slots.Any(slot => slot.State == ShopSlotState.Sold && Eligible(slot)))
-        {
-            view = await WheatSaleBatch.Collect(
-                (previous, ct) => ScanShop(serial, previous, ct, searchingFor: ShopSlotState.Sold),
-                Collect,
-                count => reportCollected(collected + count), token, view, Eligible, scanAfterAction: Confirm);
-        }
-
-        return await WheatSaleBatch.Run(
+        return WheatSaleBatch.Run(
             (previous, ct) => ScanShop(serial, previous, ct,
-                searchingFor: collectAndRefill && (previous == null || previous.State == ShopSlotState.Sold)
+                searchingFor: previous == null || previous.State == ShopSlotState.Sold
                     ? ShopSlotState.Sold : ShopSlotState.Empty),
             (slot, size, ct) => {
                 if (!lotTime.IsRunning)
@@ -911,7 +900,7 @@ internal sealed class TapWindow : Form
                 lotCollected = false;
                 reportPosted(posted + count);
             }, token, view, Eligible, slot => listed.Add(slot, offset), remaining,
-            collectAndRefill ? Collect : null, () => reportCollected(++collected), scanAfterAction: Confirm);
+            Collect, () => reportCollected(++collected), scanAfterAction: Confirm);
     }
 
     private async Task<ShopSnapshot> CollectShopSlot(string serial, ShopSlot slot, Size size, string prefix,
@@ -920,37 +909,6 @@ internal sealed class TapWindow : Form
         status.Text = prefix + "Đang thu tiền ở ô đã bán…";
         var captured = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
         return await ReadAfterShopAction(serial, slot, size, captured, token);
-    }
-
-    private async Task FillShop(CancellationToken token)
-    {
-        var serial = Device;
-        var collected = 0;
-        var confirmed = 0;
-        var listed = new ShopListingHistory();
-        string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + confirmed + " lô. ";
-        Task<ShopMove> Move(ShopSnapshot snapshot, bool revealRight, CancellationToken ct) =>
-            MoveShop(serial, snapshot, revealRight, Progress(), ct);
-
-        status.Text = "Đang quét các ô trong quầy…";
-        try
-        {
-            await ShopSweep.Run(
-                ct => ScanShop(serial, null, ct, searchingFor: ShopSlotState.Sold),
-                Move,
-                (initial, offset, ct) => ProcessShopView(serial, initial, offset, listed, Progress,
-                    collected, confirmed, count => collected = count, count => confirmed = count, ct),
-                token);
-            if (!closing) status.Text = Progress() + "Đã hoàn tất lượt quét quầy.";
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            if (!closing) status.Text = "Đã dừng. " + Progress();
-        }
-        catch (Exception error)
-        {
-            if (!closing) status.Text = Progress() + error.Message;
-        }
     }
 
     private async Task<ShopMove> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
