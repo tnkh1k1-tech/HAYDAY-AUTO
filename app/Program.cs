@@ -93,7 +93,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v28";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v29";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -535,33 +535,35 @@ internal sealed class TapWindow : Form
     }
 
     private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview,
-        ShopSlotState searchingFor, CancellationToken token)
+        ShopSlotState searchingFor, CancellationToken token, Size? phoneSize = null, bool quickOnly = false)
     {
+        var screen = phoneSize ?? frame.Size;
         var pixels = ReadBgra(frame, token);
         const int width = ShopSlotDetector.ScanWidth;
-        var normal = new Size(width, ScanHeight(frame.Size, width));
+        var normal = new Size(width, ScanHeight(screen, width));
         var normalPixels = ShopImageResampler.Resize(pixels, frame.Size, normal, token);
         var collecting = searchingFor == ShopSlotState.Sold;
         if (!showPreview && previousSlot != null)
         {
             var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
                 .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
-            var nearbyView = new ShopSnapshot(frame.Size, nearby, normal, normalPixels);
+            var nearbyView = new ShopSnapshot(screen, nearby, normal, normalPixels);
             if ((nearbyView.GridComplete || nearby.Any(slot => slot.State == searchingFor)) &&
                 ConfirmsPreviousSlot(nearby, previousSlot, collecting)) return nearbyView;
         }
+        if (quickOnly) return null;
 
         var slots = ShopSlotDetector.Find(normalPixels, normal.Width, normal.Height, token, previousSlot)
             .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
 
         var confirmable = previousSlot == null || ConfirmsPreviousSlot(slots, previousSlot, collecting);
         var found = slots.Count(slot => slot.State == searchingFor);
-        var normalView = new ShopSnapshot(frame.Size, slots, normal, normalPixels);
+        var normalView = new ShopSnapshot(screen, slots, normal, normalPixels);
         if (!showPreview && confirmable && (normalView.GridComplete || found >= (collecting ? 1 : 2)))
             return normalView;
 
         const int detailWidth = ShopSlotDetector.DetailedScanWidth;
-        var detail = new Size(detailWidth, ScanHeight(frame.Size, detailWidth));
+        var detail = new Size(detailWidth, ScanHeight(screen, detailWidth));
         var detailAnchor = previousSlot == null ? null : ShopSlotDetector.Rescale(previousSlot, normal, detail);
         var extra = ShopSlotDetector.Find(
             ShopImageResampler.Resize(pixels, frame.Size, detail, token),
@@ -569,7 +571,7 @@ internal sealed class TapWindow : Form
         var combined = ShopSlotDetector.Combine(slots, extra
             .Select(slot => ShopSlotDetector.Rescale(slot, detail, normal))
             .Where(slot => ShopSlotDetector.CanTouch(slot, normal)));
-        return new ShopSnapshot(frame.Size, combined, normal, normalPixels);
+        return new ShopSnapshot(screen, combined, normal, normalPixels);
     }
 
     private static bool ConfirmsPreviousSlot(ShopSlot[] slots, ShopSlot previous, bool collecting) =>
@@ -580,8 +582,8 @@ internal sealed class TapWindow : Form
     {
         var rowSize = frame.Width * 4;
         var pixels = new byte[rowSize * frame.Height];
-        var locked = frame.LockBits(new Rectangle(Point.Empty, frame.Size), ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppArgb);
+        var format = frame.PixelFormat == PixelFormat.Format32bppRgb ? PixelFormat.Format32bppRgb : PixelFormat.Format32bppArgb;
+        var locked = frame.LockBits(new Rectangle(Point.Empty, frame.Size), ImageLockMode.ReadOnly, format);
         try
         {
             for (var y = 0; y < frame.Height; y++)
@@ -686,14 +688,14 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
-        Func<T, bool> confirmed, CancellationToken token) where T : class
+        Func<T, bool> confirmed, CancellationToken token, int maxAttempts = 6) where T : class
     {
         if (saleScreen == null) return null;
         if (saleScreen.PhoneSize == expectedSize)
         {
-            for (var attempt = 0; attempt < 6; attempt++)
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
-                await Task.Delay(attempt == 0 ? 40 : 50, token);
+                await Task.Delay(attempt == 0 ? 20 : 50, token);
                 using (var frame = saleScreen.TryCapture())
                 {
                     if (frame == null) break;
@@ -712,7 +714,9 @@ internal sealed class TapWindow : Form
 
     private Task<ShopSnapshot> TryReadSaleShop(Size size, ShopSlot previous, Func<ShopSnapshot, bool> confirmed,
         CancellationToken token, ShopSlotState searchingFor = ShopSlotState.Empty) => TryReadSaleScreen(size,
-            frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, token), token), confirmed, token);
+            frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, token,
+                phoneSize: size, quickOnly: previous != null), token), confirmed, token,
+            maxAttempts: previous == null ? 2 : 6);
 
     private async Task SellWheat(CancellationToken token)
     {
@@ -931,10 +935,10 @@ internal sealed class TapWindow : Form
     private static Task TapSaleControl(string serial, Point point, Size size, CancellationToken token) =>
         TapScanPoint(serial, point, size, WheatSaleDetector.ScanWidth, token);
 
-    private static WheatSalePanel ReadSalePanel(Bitmap frame, CancellationToken token, WheatSalePanel previous = null)
+    private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous)
     {
         var width = WheatSaleDetector.ScanWidth;
-        var height = ScanHeight(frame.Size, width);
+        var height = ScanHeight(phoneSize, width);
         return WheatSaleDetector.Find(ReadRgb(frame, width, height, token), width, height, token, previous);
     }
 
@@ -951,11 +955,12 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token)
+    private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
+        Size? phoneSize = null)
     {
-        var size = frame.Size;
+        var size = phoneSize ?? frame.Size;
         var layoutHint = size == lastSalePanel.Size ? lastSalePanel.Panel : null;
-        var panel = await Task.Run(() => ReadSalePanel(frame, token, layoutHint), token);
+        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
@@ -965,7 +970,7 @@ internal sealed class TapWindow : Form
     {
         if (afterAdjustment) saleScreen = null;
         var fastPanel = await TryReadSaleScreen(expectedSize,
-            async frame => (await InspectSalePanel(frame, token)).Panel,
+            async frame => (await InspectSalePanel(frame, token, expectedSize)).Panel,
             panel => !requireWheat || panel.WheatSelected, token);
         if (fastPanel != null) return (fastPanel, expectedSize);
 

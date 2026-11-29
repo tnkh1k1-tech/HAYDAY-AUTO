@@ -34,31 +34,23 @@ internal sealed class ScrcpySaleScreen
 
     public Bitmap TryCapture()
     {
+        Bitmap frame = null;
         try
         {
             if (!StillVisible()) return null;
-            using (var pixels = new Bitmap(imageBounds.Width, imageBounds.Height, PixelFormat.Format32bppRgb))
-            {
-                using (var graphics = Graphics.FromImage(pixels))
-                    graphics.CopyFromScreen(imageBounds.Location, Point.Empty, imageBounds.Size);
-                if (!StillVisible() || IsDark(pixels)) return null;
+            frame = new Bitmap(imageBounds.Width, imageBounds.Height, PixelFormat.Format32bppRgb);
+            using (var graphics = Graphics.FromImage(frame))
+                graphics.CopyFromScreen(imageBounds.Location, Point.Empty, imageBounds.Size);
+            if (!StillVisible() || IsDark(frame)) return null;
 
-                var frame = new Bitmap(PhoneSize.Width, PhoneSize.Height, PixelFormat.Format32bppArgb);
-                try
-                {
-                    DrawResized(pixels, frame);
-                    return frame;
-                }
-                catch
-                {
-                    frame.Dispose();
-                    throw;
-                }
-            }
+            var captured = frame;
+            frame = null;
+            return captured;
         }
         catch (Win32Exception) { return null; }
         catch (ExternalException) { return null; }
         catch (ArgumentException) { return null; }
+        finally { frame?.Dispose(); }
     }
 
     private bool StillVisible()
