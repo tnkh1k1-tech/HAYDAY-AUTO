@@ -18,7 +18,7 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ## Ghi và phát lại thao tác kéo
 
-- Trong scrcpy, bấm **Ctrl + Alt + R**, đợi **ĐANG GHI**, rồi bấm hoặc giữ chuột trái và kéo như bình thường. Một lần kéo tạo một bước **Kéo**, kể cả khi đổi hướng.
+- Trong scrcpy, bấm **Ctrl + Alt + R**, đợi **ĐANG GHI**, rồi bấm hoặc giữ chuột trái và kéo như bình thường. Một lần kéo tạo một bước **Kéo**, kể cả khi đổi hướng. Nếu bắt đầu trong hình game rồi rê ra ngoài, tool lưu đường kéo đến mép hình.
 - Bấm **Ctrl + Alt + R** lần nữa để dừng ghi. Đưa game về trạng thái ban đầu rồi chọn **Thử bước đã chọn** hoặc **Chạy một lượt**.
 - Khi chạy bước kéo, giữ cửa sổ scrcpy ở phía trước. Bấm **Ctrl + Alt + R** để dừng phát lại.
 

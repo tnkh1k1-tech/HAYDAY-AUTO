@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 
 internal static class ScreenCoordinates
@@ -19,6 +20,43 @@ internal static class ScreenCoordinates
             return null;
         return ToPhone(cursor, Fit(window, image), image);
     }
+
+    public static RecordedStep MapScrcpyGesture(RecordedStep gesture, Rectangle client, Size image, out bool clipped)
+    {
+        clipped = false;
+        var start = gesture.Start;
+        start.Offset(-client.X, -client.Y);
+        var mappedStart = FromScrcpy(start, client.Size, image);
+        if (!mappedStart.HasValue) return null;
+        if (!gesture.IsDrag) return new RecordedStep(new[] { mappedStart.Value });
+
+        var bounds = Fit(client.Size, image);
+        bounds.Offset(client.Location);
+        var path = new List<Point> { mappedStart.Value };
+        var duration = gesture.DurationMilliseconds;
+        for (var i = 1; i < gesture.Path.Length; i++)
+        {
+            var point = gesture.Path[i];
+            if (!bounds.Contains(point))
+            {
+                clipped = true;
+                var previous = gesture.Path[i - 1];
+                var fraction = Math.Min(EdgeFraction(previous.X, point.X, bounds.Left, bounds.Right - 1),
+                    EdgeFraction(previous.Y, point.Y, bounds.Top, bounds.Bottom - 1));
+                point = new Point(previous.X + (int)Math.Round((point.X - previous.X) * fraction),
+                    previous.Y + (int)Math.Round((point.Y - previous.Y) * fraction));
+                duration = Math.Max(1, (int)Math.Round(duration * (i - 1 + fraction) / (gesture.Path.Length - 1)));
+            }
+
+            var mapped = ToPhone(point, bounds, image).Value;
+            if (!clipped || mapped != path[path.Count - 1]) path.Add(mapped);
+            if (clipped) break;
+        }
+        return path.Count > 1 ? new RecordedStep(path.ToArray(), duration) : null;
+    }
+
+    private static double EdgeFraction(int from, int to, int low, int high) =>
+        to < low ? (double)(low - from) / (to - from) : to > high ? (double)(high - from) / (to - from) : 1;
 
     public static Point? ToPhone(Point cursor, Rectangle imageBounds, Size image)
     {

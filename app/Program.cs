@@ -98,7 +98,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v33";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v34";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -382,22 +382,21 @@ internal sealed class TapWindow : Form
             return true;
         }
 
-        var origin = new Point(gesture.Start.X - cursor.X, gesture.Start.Y - cursor.Y);
-        var path = new Point[gesture.Path.Length];
-        for (var i = 0; i < path.Length; i++)
+        var client = new Rectangle(gesture.Start.X - cursor.X, gesture.Start.Y - cursor.Y, windowSize.Width, windowSize.Height);
+        var step = ScreenCoordinates.MapScrcpyGesture(gesture, client, directSize, out var clipped);
+        if (step == null)
         {
-            var position = new Point(gesture.Path[i].X - origin.X, gesture.Path[i].Y - origin.Y);
-            var coordinate = ScreenCoordinates.FromScrcpy(position, windowSize, directSize);
-            if (!coordinate.HasValue)
-            {
-                status.Text = "Bước này đi ra ngoài hình game hoặc hướng màn hình đã đổi.";
-                UpdateRecordingBadge(status.Text);
-                return true;
-            }
-            path[i] = coordinate.Value;
+            status.Text = "Hãy bắt đầu kéo bên trong hình game và giữ nguyên hướng màn hình lúc bật ghi.";
+            UpdateRecordingBadge(status.Text);
+            return true;
         }
         lastScrcpyWindow = directWindow = window;
-        AddStep(new RecordedStep(path, gesture.DurationMilliseconds), directSize);
+        AddStep(step, directSize);
+        if (clipped)
+        {
+            status.Text += " Đã lưu đường kéo đến mép hình game.";
+            UpdateRecordingBadge(status.Text);
+        }
         return true;
     }
 
