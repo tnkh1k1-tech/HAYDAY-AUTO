@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -61,6 +63,7 @@ internal sealed class TapWindow : Form
         "HayDay-Adb-Test", "sale-preset.xml"));
     private bool recordingNeedsSave;
     private Bitmap image;
+    private ShopSlot[] shopPreviewSlots;
     private Size recordingSize;
     private Size directSize;
     private IntPtr directWindow;
@@ -80,7 +83,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v14";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v15";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -428,12 +431,12 @@ internal sealed class TapWindow : Form
     {
         var serial = Device;
         status.Text = "Đang nhận diện các ô trong quầy…";
-        var snapshot = await ScanShop(serial, null, token);
+        var snapshot = await ScanShop(serial, null, token, showPreview: !openSlot);
         if (closing) return false;
 
         var slots = snapshot.Slots;
         var empty = slots.Where(slot => slot.State == ShopSlotState.Empty).ToArray();
-        status.Text = "Nhận diện được " + empty.Length + " ô trống, " +
+        status.Text = "Ảnh ADB " + snapshot.PhoneSize.Width + "×" + snapshot.PhoneSize.Height + ". Nhận diện " + empty.Length + " ô trống, " +
             slots.Count(slot => slot.State == ShopSlotState.Sold) + " ô đã bán và " +
             slots.Count(slot => slot.State == ShopSlotState.Wheat) + " ô có lúa.";
         if (slots.Length == 0) status.Text += " Hãy mở quầy bán hàng rồi quét lại.";
@@ -449,16 +452,62 @@ internal sealed class TapWindow : Form
         return true;
     }
 
-    private static async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token)
+    private async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token,
+        bool showPreview = false)
     {
         using (var frame = await CaptureBitmap(serial, token))
         {
-            var width = ShopSlotDetector.ScanWidth;
             var size = frame.Size;
-            var height = ScanHeight(size, width);
-            var slots = await Task.Run(() => ShopSlotDetector.Find(
-                ReadRgb(frame, width, height, token), width, height, token, previousSlot), token);
+            var slots = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, token), token);
+            if (showPreview && !closing)
+            {
+                ReplaceImage(new Bitmap(frame));
+                shopPreviewSlots = slots;
+                preview.Invalidate();
+            }
             return new ShopSnapshot(size, slots);
+        }
+    }
+
+    private static ShopSlot[] ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview, CancellationToken token)
+    {
+        var pixels = ReadBgra(frame, token);
+        const int width = ShopSlotDetector.ScanWidth;
+        var normal = new Size(width, ScanHeight(frame.Size, width));
+        var slots = ShopSlotDetector.Find(ShopImageResampler.Resize(pixels, frame.Size, normal, token),
+            normal.Width, normal.Height, token, previousSlot);
+
+        var confirmable = previousSlot == null || slots.Any(slot => slot.State != ShopSlotState.Empty &&
+            ShopSlotDetector.IsSameSlot(previousSlot, slot));
+        if (!showPreview && confirmable && slots.Count(slot => slot.State == ShopSlotState.Empty) >= 2) return slots;
+
+        const int detailWidth = ShopSlotDetector.DetailedScanWidth;
+        var detail = new Size(detailWidth, ScanHeight(frame.Size, detailWidth));
+        var detailAnchor = previousSlot == null ? null : ShopSlotDetector.Rescale(previousSlot, normal, detail);
+        var extra = ShopSlotDetector.Find(
+            ShopImageResampler.Resize(pixels, frame.Size, detail, token),
+            detail.Width, detail.Height, token, detailAnchor);
+        return ShopSlotDetector.Combine(slots, extra.Select(slot => ShopSlotDetector.Rescale(slot, detail, normal)));
+    }
+
+    private static byte[] ReadBgra(Bitmap frame, CancellationToken token)
+    {
+        var rowSize = frame.Width * 4;
+        var pixels = new byte[rowSize * frame.Height];
+        var locked = frame.LockBits(new Rectangle(Point.Empty, frame.Size), ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppArgb);
+        try
+        {
+            for (var y = 0; y < frame.Height; y++)
+            {
+                token.ThrowIfCancellationRequested();
+                Marshal.Copy(IntPtr.Add(locked.Scan0, y * locked.Stride), pixels, y * rowSize, rowSize);
+            }
+            return pixels;
+        }
+        finally
+        {
+            frame.UnlockBits(locked);
         }
     }
 
@@ -679,7 +728,7 @@ internal sealed class TapWindow : Form
 
     private void Mark(MouseEventArgs args)
     {
-        if (active != null || image == null || args.Button != MouseButtons.Left)
+        if (active != null || image == null || shopPreviewSlots != null || args.Button != MouseButtons.Left)
             return;
         var point = ScreenCoordinates.ToPhone(args.Location, ScreenCoordinates.Fit(preview.ClientSize, image.Size), image.Size);
         if (!point.HasValue)
@@ -708,6 +757,17 @@ internal sealed class TapWindow : Form
         var rect = ScreenCoordinates.Fit(preview.ClientSize, image.Size);
         if (rect.IsEmpty) return;
         graphics.DrawImage(image, rect);
+        if (shopPreviewSlots != null)
+        {
+            var scanSize = new Size(ShopSlotDetector.ScanWidth, ScanHeight(image.Size, ShopSlotDetector.ScanWidth));
+            using (var outline = new Pen(Color.LimeGreen, 3))
+                foreach (var slot in shopPreviewSlots.Where(slot => slot.State == ShopSlotState.Empty))
+                {
+                    var center = ScreenCoordinates.ToDesktop(slot.Center, rect, scanSize);
+                    graphics.DrawEllipse(outline, center.X - 12, center.Y - 12, 24, 24);
+                }
+            return;
+        }
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using (var trail = new Pen(Color.Gold, 2))
         for (var i = 0; i < steps.Count; i++)
@@ -882,6 +942,7 @@ internal sealed class TapWindow : Form
     {
         image?.Dispose();
         image = replacement;
+        shopPreviewSlots = null;
         preview.Invalidate();
     }
 

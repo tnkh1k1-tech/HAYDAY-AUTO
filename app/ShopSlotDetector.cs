@@ -25,6 +25,21 @@ internal sealed class ShopSlot
 internal static partial class ShopSlotDetector
 {
     public const int ScanWidth = 480;
+    public const int DetailedScanWidth = 640;
+
+    public static ShopSlot Rescale(ShopSlot slot, Size source, Size target)
+    {
+        var point = ScreenCoordinates.ToDesktop(slot.Center, new Rectangle(Point.Empty, target), source);
+        return new ShopSlot(slot.State, point, slot.Scale * target.Width / source.Width, slot.Score);
+    }
+
+    public static ShopSlot[] Combine(ShopSlot[] original, IEnumerable<ShopSlot> detailed)
+    {
+        var matches = new List<ShopSlot>(original);
+        foreach (var slot in detailed)
+            if (!matches.Any(existing => IsSameSlot(existing, slot))) matches.Add(slot);
+        return matches.OrderBy(slot => slot.Center.Y).ThenBy(slot => slot.Center.X).ToArray();
+    }
 
     public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token, ShopSlot previousSlot = null)
     {
@@ -70,7 +85,9 @@ internal static partial class ShopSlotDetector
 
         var masks = CreateMasks(rgb, shape, width * height);
         var matches = new List<ShopSlot>();
-        for (var w = 20; w <= 76 && w <= width; w++)
+        var minWidth = (20 * width + ScanWidth - 1) / ScanWidth;
+        var maxWidth = Math.Min(76 * width / ScanWidth, width);
+        for (var w = minWidth; w <= maxWidth; w++)
         {
             token.ThrowIfCancellationRequested();
             var h = (int)Math.Round((double)w * shape.Height / shape.Width);
