@@ -33,8 +33,10 @@ internal static class WheatSaleBatch
     public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
-        Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue) =>
-        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed);
+        Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue,
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null) =>
+        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed,
+            collectBeforeSale, reportCollected);
 
     public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collect,
@@ -45,27 +47,38 @@ internal static class WheatSaleBatch
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> act,
         Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token, ShopSnapshot initial,
-        Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed, int maxConfirmed)
+        Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed, int maxConfirmed,
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null)
     {
-        bool CanAct(ShopSlot slot) => slot.State == targetState && (eligible == null || eligible(slot));
+        bool CanAct(ShopSlot slot) => (slot.State == targetState || (collectBeforeSale != null && slot.State == ShopSlotState.Sold)) &&
+            (eligible == null || eligible(slot));
         var snapshot = initial ?? await scan(null, token);
         var confirmed = new List<ShopSlot>();
         var screenSize = snapshot.PhoneSize;
         while (confirmed.Count < maxConfirmed)
         {
             token.ThrowIfCancellationRequested();
-            var slot = FindRemaining(snapshot, confirmed, CanAct);
+            var slot = FindRemaining(snapshot, confirmed, CanAct, collectBeforeSale != null);
             for (var attempt = 0; attempt < 2 && slot == null && !snapshot.GridComplete; attempt++)
             {
                 await Task.Delay(200, token);
                 snapshot = await ScanSameScreen(scan, confirmed.LastOrDefault(), screenSize, token);
-                slot = FindRemaining(snapshot, confirmed, CanAct);
+                slot = FindRemaining(snapshot, confirmed, CanAct, collectBeforeSale != null);
             }
             if (slot == null)
             {
                 if (snapshot.Slots.Any(CanAct))
                     throw new InvalidOperationException("Một ô vừa xử lý xuất hiện lại. Anh kiểm tra quầy trước khi chạy tiếp.");
                 return snapshot;
+            }
+
+            if (collectBeforeSale != null && slot.State == ShopSlotState.Sold)
+            {
+                var afterCollection = await collectBeforeSale(slot, screenSize, token);
+                var cleared = await ConfirmAction(scan, slot, screenSize, token, afterCollection);
+                slot = cleared.Slots.First(item => item.State == ShopSlotState.Empty && ShopSlotDetector.IsSameSlot(slot, item));
+                reportCollected?.Invoke();
+                token.ThrowIfCancellationRequested();
             }
 
             var afterAction = await act(slot, screenSize, token);
@@ -77,9 +90,10 @@ internal static class WheatSaleBatch
         return snapshot;
     }
 
-    private static ShopSlot FindRemaining(ShopSnapshot snapshot, List<ShopSlot> confirmed, Func<ShopSlot, bool> canAct) =>
-        snapshot.Slots.FirstOrDefault(item => canAct(item) &&
-            !confirmed.Any(previous => ShopSlotDetector.IsSameSlot(previous, item)));
+    private static ShopSlot FindRemaining(ShopSnapshot snapshot, List<ShopSlot> confirmed, Func<ShopSlot, bool> canAct,
+        bool preferSold) => snapshot.Slots.Where(item => canAct(item) &&
+            !confirmed.Any(previous => ShopSlotDetector.IsSameSlot(previous, item)))
+            .OrderByDescending(item => preferSold && item.State == ShopSlotState.Sold).FirstOrDefault();
 
     private static async Task<ShopSnapshot> ConfirmAction(
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,

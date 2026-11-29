@@ -14,6 +14,29 @@ internal static class MouseDragReplay
     private const uint Absolute = 0x8000;
     private static readonly int InputSize = Marshal.SizeOf<Input>();
 
+    public static bool TryClick(IntPtr window, Point point, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var desktop = SystemInformation.VirtualScreen;
+        if (!desktop.Contains(point) || !Cursor.Clip.Contains(desktop) || Control.MouseButtons != MouseButtons.None ||
+            !ScrcpyWindow.TryClientBounds(window, out var client) || !ScrcpyWindow.CanSendMouse(window, client, point))
+            return false;
+
+        var input = new[] {
+            new Input { Mouse = MoveTo(point, desktop) },
+            new Input { Mouse = new MouseInput { Flags = LeftDown } },
+            new Input { Mouse = new MouseInput { Flags = LeftUp } }
+        };
+        var sent = SendInputBatch((uint)input.Length, input, InputSize);
+        if (sent == 2)
+        {
+            Send(new MouseInput { Flags = LeftUp });
+            // The game may have received the click. Let the caller confirm it before taking another action.
+            return true;
+        }
+        return sent == input.Length;
+    }
+
     public static async Task Play(IntPtr window, Size phoneSize, RecordedStep step, CancellationToken token)
     {
         if (!ScrcpyWindow.TryClientBounds(window, out var client) ||
@@ -85,4 +108,7 @@ internal static class MouseDragReplay
 
     [DllImport("user32.dll")]
     private static extern uint SendInput(uint count, ref Input inputs, int size);
+
+    [DllImport("user32.dll", EntryPoint = "SendInput")]
+    private static extern uint SendInputBatch(uint count, [In] Input[] inputs, int size);
 }

@@ -37,26 +37,24 @@ internal static class ShopSweep
 {
     public static async Task<ShopSnapshot> Run(Func<CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSnapshot, bool, CancellationToken, Task<ShopMove>> move,
-        Func<ShopSnapshot, int, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
+        Func<ShopSnapshot, int, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token,
+        Func<ShopSnapshot, bool> shouldStop = null, bool rightFirst = false)
     {
         var offset = 0;
         var current = await fillView(await scan(token), offset, token);
-        while (true)
+        foreach (var right in new[] { rightFirst, !rightFirst })
         {
-            token.ThrowIfCancellationRequested();
-            var previous = await move(current, false, token);
-            if (previous == null) break;
-            offset += previous.Offset;
-            current = await fillView(previous.Snapshot, offset, token);
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (shouldStop?.Invoke(current) == true) return current;
+                var next = await move(current, right, token);
+                if (next == null) break;
+                offset += next.Offset;
+                current = await fillView(next.Snapshot, offset, token);
+            }
         }
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            var next = await move(current, true, token);
-            if (next == null) return current;
-            offset += next.Offset;
-            current = await fillView(next.Snapshot, offset, token);
-        }
+        return current;
     }
 
     public static bool TryGetSwipe(ShopSnapshot snapshot, bool revealRight, bool retry,
