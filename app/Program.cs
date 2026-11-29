@@ -106,7 +106,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v37";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v38";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -558,11 +558,13 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token,
-        bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty, byte[] captured = null)
+        bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty, byte[] captured = null,
+        bool confirmOnly = false)
     {
         using (var frame = await CaptureBitmap(serial, token, captured))
         {
-            var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, searchingFor, token), token);
+            var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, searchingFor, token,
+                confirmOnly: confirmOnly), token);
             if (showPreview && !closing)
             {
                 ReplaceImage(new Bitmap(frame));
@@ -574,7 +576,8 @@ internal sealed class TapWindow : Form
     }
 
     private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview,
-        ShopSlotState searchingFor, CancellationToken token, Size? phoneSize = null, bool quickOnly = false)
+        ShopSlotState searchingFor, CancellationToken token, Size? phoneSize = null, bool quickOnly = false,
+        bool confirmOnly = false)
     {
         var screen = phoneSize ?? frame.Size;
         var pixels = ReadBgra(frame, token);
@@ -589,6 +592,7 @@ internal sealed class TapWindow : Form
             var nearbyView = new ShopSnapshot(screen, nearby, normal, normalPixels);
             if (quickOnly)
                 return WheatSaleBatch.ConfirmsAction(nearbyView, previousSlot) ? nearbyView : null;
+            if (confirmOnly && WheatSaleBatch.ConfirmsAction(nearbyView, previousSlot)) return nearbyView;
             if ((nearbyView.GridComplete || nearby.Any(slot => slot.State == searchingFor)) &&
                 ConfirmsPreviousSlot(nearby, previousSlot, collecting)) return nearbyView;
         }
@@ -600,6 +604,7 @@ internal sealed class TapWindow : Form
         var confirmable = previousSlot == null || ConfirmsPreviousSlot(slots, previousSlot, collecting);
         var found = slots.Count(slot => slot.State == searchingFor);
         var normalView = new ShopSnapshot(screen, slots, normal, normalPixels);
+        if (confirmOnly && previousSlot != null && WheatSaleBatch.ConfirmsAction(normalView, previousSlot)) return normalView;
         if (!showPreview && confirmable && (normalView.GridComplete || found >= (collecting ? 1 : 2)))
             return normalView;
 
@@ -838,12 +843,14 @@ internal sealed class TapWindow : Form
         bool Eligible(ShopSlot slot) => listed.CanProcess(slot, offset);
         Task<ShopSnapshot> Collect(ShopSlot slot, Size size, CancellationToken ct) =>
             CollectShopSlot(serial, slot, size, progress(), ct);
+        Task<ShopSnapshot> Confirm(ShopSlot slot, CancellationToken ct) =>
+            ScanShop(serial, slot, ct, searchingFor: slot.State, confirmOnly: true);
         if (!collectAndRefill && view.Slots.Any(slot => slot.State == ShopSlotState.Sold && Eligible(slot)))
         {
             view = await WheatSaleBatch.Collect(
                 (previous, ct) => ScanShop(serial, previous, ct, searchingFor: ShopSlotState.Sold),
                 Collect,
-                count => reportCollected(collected + count), token, view, Eligible);
+                count => reportCollected(collected + count), token, view, Eligible, scanAfterAction: Confirm);
         }
 
         return await WheatSaleBatch.Run(
@@ -852,7 +859,7 @@ internal sealed class TapWindow : Form
                     ? ShopSlotState.Sold : ShopSlotState.Empty),
             (slot, size, ct) => SellShopSlot(serial, slot, size, progress(), ct),
             count => reportPosted(posted + count), token, view, Eligible, slot => listed.Add(slot, offset), remaining,
-            collectAndRefill ? Collect : null, () => reportCollected(++collected));
+            collectAndRefill ? Collect : null, () => reportCollected(++collected), scanAfterAction: Confirm);
     }
 
     private async Task<ShopSnapshot> CollectShopSlot(string serial, ShopSlot slot, Size size, string prefix,
@@ -939,7 +946,7 @@ internal sealed class TapWindow : Form
         var fast = await TryReadSaleShop(size, slot, snapshot => WheatSaleBatch.ConfirmsAction(snapshot, slot), token, targetState);
         if (fast != null) return fast;
         if (captured == null) return null;
-        return await ScanShop(serial, slot, token, searchingFor: targetState, captured: captured);
+        return await ScanShop(serial, slot, token, searchingFor: targetState, captured: captured, confirmOnly: true);
     }
 
     private async Task<byte[]> PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,

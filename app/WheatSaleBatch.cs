@@ -34,34 +34,39 @@ internal static class WheatSaleBatch
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue,
-        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null) =>
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null,
+        Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null) =>
         ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed,
-            collectBeforeSale, reportCollected);
+            collectBeforeSale, reportCollected, scanAfterAction);
 
     public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collect,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
-        Func<ShopSlot, bool> eligible = null) =>
-        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
+        Func<ShopSlot, bool> eligible = null, Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null) =>
+        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue,
+            scanAfterAction: scanAfterAction);
 
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> act,
         Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token, ShopSnapshot initial,
         Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed, int maxConfirmed,
-        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null)
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collectBeforeSale = null, Action reportCollected = null,
+        Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null)
     {
         bool CanAct(ShopSlot slot) => (slot.State == targetState || (collectBeforeSale != null && slot.State == ShopSlotState.Sold)) &&
             (eligible == null || eligible(slot));
         var snapshot = initial ?? await scan(null, token);
         var confirmed = new List<ShopSlot>();
         var screenSize = snapshot.PhoneSize;
+        var confirmScan = scanAfterAction ?? scan;
         while (confirmed.Count < maxConfirmed)
         {
             token.ThrowIfCancellationRequested();
             var slot = FindRemaining(snapshot, confirmed, CanAct, collectBeforeSale != null);
             for (var attempt = 0; attempt < 2 && slot == null && !snapshot.GridComplete; attempt++)
             {
-                await Task.Delay(200, token);
+                // A confirmed action already waited for the shop to return. Check for more slots sooner.
+                await Task.Delay(attempt == 0 && confirmed.Count > 0 ? 40 : 200, token);
                 snapshot = await ScanSameScreen(scan, confirmed.LastOrDefault(), screenSize, token);
                 slot = FindRemaining(snapshot, confirmed, CanAct, collectBeforeSale != null);
             }
@@ -75,14 +80,14 @@ internal static class WheatSaleBatch
             if (collectBeforeSale != null && slot.State == ShopSlotState.Sold)
             {
                 var afterCollection = await collectBeforeSale(slot, screenSize, token);
-                var cleared = await ConfirmAction(scan, slot, screenSize, token, afterCollection);
+                var cleared = await ConfirmAction(confirmScan, slot, screenSize, token, afterCollection);
                 slot = cleared.Slots.First(item => item.State == ShopSlotState.Empty && ShopSlotDetector.IsSameSlot(slot, item));
                 reportCollected?.Invoke();
                 token.ThrowIfCancellationRequested();
             }
 
             var afterAction = await act(slot, screenSize, token);
-            snapshot = await ConfirmAction(scan, slot, screenSize, token, afterAction);
+            snapshot = await ConfirmAction(confirmScan, slot, screenSize, token, afterAction);
             confirmed.Add(slot);
             onListed?.Invoke(slot);
             reportConfirmed(confirmed.Count);
