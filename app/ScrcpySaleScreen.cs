@@ -72,9 +72,9 @@ internal sealed class ScrcpySaleScreen
         return true;
     }
 
-    private static Color[] Sample(Bitmap frame)
+    public static Color[] Sample(Bitmap frame)
     {
-        using (var small = new Bitmap(24, 14))
+        using (var small = new Bitmap(ScreenCoordinates.FrameSampleWidth, ScreenCoordinates.FrameSampleHeight))
         {
             DrawResized(frame, small);
             var colors = new Color[small.Width * small.Height];

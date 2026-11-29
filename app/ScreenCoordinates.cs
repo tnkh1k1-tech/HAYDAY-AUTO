@@ -4,6 +4,9 @@ using System.Drawing;
 
 internal static class ScreenCoordinates
 {
+    public const int FrameSampleWidth = 24;
+    public const int FrameSampleHeight = 14;
+
     public static Rectangle Fit(Size viewport, Size image)
     {
         if (viewport.Width <= 0 || viewport.Height <= 0 || image.Width <= 0 || image.Height <= 0)

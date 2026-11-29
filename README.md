@@ -37,5 +37,5 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ## Cào lúa
 
-1. Mở hoặc ghi một bản cào lúa có ít nhất một bước **Kéo**. Dừng ghi rồi bấm **Công cụ → Lưu mẫu cào lúa**. Tool lưu mẫu riêng để dùng lại sau khi đóng ứng dụng.
-2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi rồi bấm **Cào lúa** để chạy mẫu một lần. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng giữa chừng.
+1. Ghi một bản cào lúa có ít nhất một bước **Kéo**. Bắt đầu với danh sách trống để tool lưu thêm khung ruộng lúc bật ghi. Dừng ghi rồi bấm **Công cụ → Lưu mẫu cào lúa**.
+2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi rồi bấm **Cào lúa**. Với mẫu có khung ruộng, tool đối chiếu ảnh hiện tại trước khi phát lại. Anh có thể mở bản ghi cũ để lưu mẫu, khi đó tự căn khung ruộng trước khi chạy. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng giữa chừng.

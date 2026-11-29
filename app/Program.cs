@@ -85,6 +85,7 @@ internal sealed class TapWindow : Form
     private int saleFrameMisses;
     private bool shortenSaleProbe;
     private Size recordingSize;
+    private Color[] recordingReference;
     private Size directSize;
     private IntPtr directWindow;
     private IntPtr lastScrcpyWindow;
@@ -103,7 +104,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v35";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v36";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -202,6 +203,7 @@ internal sealed class TapWindow : Form
         remove.Click += (sender, args) => {
             if (list.SelectedIndex < 0) return;
             steps.RemoveAt(list.SelectedIndex);
+            if (steps.Count == 0) recordingReference = null;
             RefreshSteps();
             status.Text = "Đã xóa bước.";
             RecordingChanged();
@@ -306,6 +308,7 @@ internal sealed class TapWindow : Form
             }
 
             directSize = frame.Size;
+            if (steps.Count == 0) recordingReference = ScrcpySaleScreen.Sample(frame);
             ReplaceImage(frame);
             receivedGestures = 0;
             mouseCapture = new MouseClickCapture(this, OnMouseGesture);
@@ -1064,14 +1067,15 @@ internal sealed class TapWindow : Form
     private Task Replay(RecordedStep[] sequence, CancellationToken token) =>
         Replay(sequence, recordingSize, (int)delay.Value, token);
 
-    private async Task Replay(RecordedStep[] sequence, Size screenSize, int delayMilliseconds, CancellationToken token)
+    private async Task Replay(RecordedStep[] sequence, Size screenSize, int delayMilliseconds, CancellationToken token,
+        Color[] referenceFrame = null)
     {
         direct.Checked = false;
         recordingBadge?.Hide();
         replaying = true;
         try
         {
-            await ReplaySteps(sequence, screenSize, delayMilliseconds, token);
+            await ReplaySteps(sequence, screenSize, delayMilliseconds, token, referenceFrame);
         }
         finally
         {
@@ -1082,7 +1086,7 @@ internal sealed class TapWindow : Form
     }
 
     private async Task ReplaySteps(RecordedStep[] sequence, Size screenSize, int delayMilliseconds,
-        CancellationToken token)
+        CancellationToken token, Color[] referenceFrame)
     {
         var serial = Device;
         status.Text = "Đang kiểm tra kích thước màn hình trước khi chạy…";
@@ -1090,6 +1094,8 @@ internal sealed class TapWindow : Form
         {
             if (current.Size != screenSize)
                 throw new InvalidOperationException("Màn hình đã xoay hoặc đổi kích thước. Hãy trở về hướng đã dùng khi ghi.");
+            if (referenceFrame != null && !ScreenCoordinates.FramesMatch(referenceFrame, ScrcpySaleScreen.Sample(current)))
+                throw new InvalidOperationException("Khung ruộng hiện tại khác lúc ghi. Đưa ruộng về đúng vị trí và mức zoom rồi bấm Cào lúa lại.");
         }
         var window = IntPtr.Zero;
         if (sequence.Any(step => step.IsDrag))
@@ -1186,6 +1192,7 @@ internal sealed class TapWindow : Form
     {
         steps.Clear();
         recordingSize = Size.Empty;
+        recordingReference = null;
         RefreshSteps();
         status.Text = "Đã xóa các bước trong bản ghi.";
         RecordingChanged();
@@ -1222,6 +1229,7 @@ internal sealed class TapWindow : Form
         {
             if (image != null && image.Size != recording.ScreenSize) ReplaceImage(null);
             recordingSize = recording.ScreenSize;
+            recordingReference = recording.ReferenceFrame;
             steps.Clear();
             steps.AddRange(recording.Steps);
             delay.Value = Math.Max(delay.Minimum, Math.Min(delay.Maximum, recording.DelayMilliseconds));
@@ -1243,7 +1251,7 @@ internal sealed class TapWindow : Form
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             try
             {
-                new RecordingStore(dialog.FileName).Save(recordingSize, (int)delay.Value, steps);
+                new RecordingStore(dialog.FileName).Save(recordingSize, (int)delay.Value, steps, recordingReference);
                 status.Text = "Đã lưu " + steps.Count + " bước vào " + Path.GetFileName(dialog.FileName) + ".";
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
@@ -1257,7 +1265,7 @@ internal sealed class TapWindow : Form
     {
         try
         {
-            store.Save(recordingSize, (int)delay.Value, steps);
+            store.Save(recordingSize, (int)delay.Value, steps, recordingReference);
             status.Text = "Đã lưu " + steps.Count + " bước làm mẫu " + name + ".";
         }
         catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
@@ -1277,7 +1285,7 @@ internal sealed class TapWindow : Form
         }
 
         var presetDelay = (int)Math.Max(delay.Minimum, Math.Min(delay.Maximum, preset.DelayMilliseconds));
-        await Replay(preset.Steps, preset.ScreenSize, presetDelay, token);
+        await Replay(preset.Steps, preset.ScreenSize, presetDelay, token, requiresDrag ? preset.ReferenceFrame : null);
     }
 
     private void OpenNamedRecording()
@@ -1315,7 +1323,7 @@ internal sealed class TapWindow : Form
         if (!recordingNeedsSave) return;
         try
         {
-            recordingStore.Save(recordingSize, (int)delay.Value, steps);
+            recordingStore.Save(recordingSize, (int)delay.Value, steps, recordingReference);
             recordingNeedsSave = false;
         }
         catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)

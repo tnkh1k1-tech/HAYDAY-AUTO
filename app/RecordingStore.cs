@@ -7,16 +7,18 @@ using System.Xml.Linq;
 
 internal sealed class SavedRecording
 {
-    public SavedRecording(Size screenSize, int delayMilliseconds, RecordedStep[] steps)
+    public SavedRecording(Size screenSize, int delayMilliseconds, RecordedStep[] steps, Color[] referenceFrame = null)
     {
         ScreenSize = screenSize;
         DelayMilliseconds = delayMilliseconds;
         Steps = steps;
+        ReferenceFrame = referenceFrame;
     }
 
     public Size ScreenSize { get; }
     public int DelayMilliseconds { get; }
     public RecordedStep[] Steps { get; }
+    public Color[] ReferenceFrame { get; }
 }
 
 internal sealed class RecordingStore
@@ -51,10 +53,10 @@ internal sealed class RecordingStore
         if (steps.SelectMany(step => step.Path).Any(point => !bounds.Contains(point)))
             throw new InvalidDataException("Bản ghi có tọa độ ngoài kích thước màn hình.");
 
-        return new SavedRecording(screen, delay, steps);
+        return new SavedRecording(screen, delay, steps, ReadReferenceFrame(root));
     }
 
-    public void Save(Size screenSize, int delayMilliseconds, IReadOnlyCollection<RecordedStep> steps)
+    public void Save(Size screenSize, int delayMilliseconds, IReadOnlyCollection<RecordedStep> steps, Color[] referenceFrame = null)
     {
         if (steps.Count == 0) screenSize = Size.Empty;
         var root = new XElement("recording",
@@ -65,6 +67,11 @@ internal sealed class RecordingStore
             steps.Select(step => step.IsDrag
                 ? new XElement("drag", new XAttribute("duration", step.DurationMilliseconds), step.Path.Select(WritePoint))
                 : WritePoint(step.Start)));
+        if (steps.Count > 0 && referenceFrame != null)
+        {
+            var bytes = referenceFrame.SelectMany(color => new[] { color.R, color.G, color.B }).ToArray();
+            root.SetAttributeValue("frame", Convert.ToBase64String(bytes));
+        }
 
         var directory = Path.GetDirectoryName(path);
         Directory.CreateDirectory(directory);
@@ -85,6 +92,22 @@ internal sealed class RecordingStore
         {
             if (File.Exists(temporary)) File.Delete(temporary);
         }
+    }
+
+    private static Color[] ReadReferenceFrame(XElement root)
+    {
+        var encoded = (string)root.Attribute("frame");
+        if (encoded == null) return null;
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(encoded); }
+        catch (FormatException error) { throw new InvalidDataException("Khung hình đã lưu không hợp lệ.", error); }
+
+        var count = ScreenCoordinates.FrameSampleWidth * ScreenCoordinates.FrameSampleHeight;
+        if (bytes.Length != count * 3) throw new InvalidDataException("Khung hình đã lưu không đúng kích thước.");
+        var colors = new Color[count];
+        for (var i = 0; i < count; i++)
+            colors[i] = Color.FromArgb(bytes[3 * i], bytes[3 * i + 1], bytes[3 * i + 2]);
+        return colors;
     }
 
     private static RecordedStep ReadStep(XElement element, string version)
