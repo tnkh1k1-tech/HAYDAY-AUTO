@@ -27,7 +27,8 @@ internal static class Program
 
 internal sealed class TapWindow : Form
 {
-    private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260 };
+    private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
+    private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
     private static readonly int[] ShopSettleFrameTimes = { 110, 190, 300, 450 };
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
@@ -99,7 +100,6 @@ internal sealed class TapWindow : Form
     private readonly Stopwatch saleSweepTime = new Stopwatch();
     private readonly List<(TimeSpan Duration, int AdbFallbacks, bool Collected)> saleLotTimes =
         new List<(TimeSpan Duration, int AdbFallbacks, bool Collected)>();
-    private bool shortenSaleProbe;
     private Size recordingSize;
     private Color[] recordingReference;
     private Size directSize;
@@ -120,7 +120,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v45";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v46";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -758,13 +758,12 @@ internal sealed class TapWindow : Form
         saleDetails.SetToolTip(status, null);
         saleSetupTime = TimeSpan.Zero;
         saleSweepTime.Reset();
-        shortenSaleProbe = false;
         var windowState = WindowState;
         var minimizedForSale = false;
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V45 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V46 · " + name);
             if (devices.Items.Count == 1 && toggleRecordingInstalled)
             {
                 saleWindowCandidate = ScrcpyWindow.FindSaleWindow();
@@ -834,7 +833,8 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
-        Func<T, bool> confirmed, CancellationToken token, int maxAttempts = 6, Func<T, bool> verifyOnAdb = null) where T : class
+        Func<T, bool> confirmed, CancellationToken token, int maxAttempts = int.MaxValue, int[] frameTimes = null,
+        Func<T, string> describe = null) where T : class
     {
         var source = saleScreen;
         if (source == null) return null;
@@ -845,14 +845,15 @@ internal sealed class TapWindow : Form
             return null;
         }
 
-        var attempts = shortenSaleProbe ? Math.Min(4, maxAttempts) : maxAttempts;
-        var consecutiveRechecks = 0;
+        var times = frameTimes ?? SaleFrameTimes;
+        var attempts = Math.Min(times.Length, maxAttempts);
+        T lastRead = null;
         var clock = Stopwatch.StartNew();
         var reason = "hết lượt kiểm tra";
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            var wait = SaleFrameTimes[attempt] - (int)clock.ElapsedMilliseconds;
+            var wait = times[attempt] - (int)clock.ElapsedMilliseconds;
             if (wait > 0) await Task.Delay(wait, token);
             using (var frame = source.TryCapture())
             {
@@ -864,23 +865,16 @@ internal sealed class TapWindow : Form
                 var result = await read(frame);
                 if (result != null && confirmed(result))
                 {
-                    shortenSaleProbe = false;
                     fastSaleChecks++;
                     saleLog?.Write("scrcpy xác nhận ở ảnh #" + (attempt + 1), clock);
                     return result;
                 }
-                consecutiveRechecks = result != null && verifyOnAdb?.Invoke(result) == true ? consecutiveRechecks + 1 : 0;
-                if (consecutiveRechecks == 2)
-                {
-                    reason = "cần đối chiếu giá";
-                    break;
-                }
+                lastRead = result;
             }
         }
 
-        // The current transition needs an ADB frame. The verified scrcpy window can be used again on the next transition.
-        shortenSaleProbe = true;
         saleFrameMisses++;
+        if (saleLog != null && describe != null) reason += " · " + describe(lastRead);
         saleLog?.Write("scrcpy chuyển sang ADB · " + reason, clock);
         return null;
     }
@@ -889,7 +883,7 @@ internal sealed class TapWindow : Form
         CancellationToken token, ShopSlotState searchingFor = ShopSlotState.Empty) => TryReadSaleScreen(size,
             frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, token,
                 phoneSize: size, quickOnly: previous != null), token), confirmed, token,
-            maxAttempts: previous == null ? 2 : 6);
+            maxAttempts: previous == null ? 2 : SaleFrameTimes.Length);
 
     private async Task SellWheat(int? lotLimit, CancellationToken token, ShopSnapshot verifiedShop = null)
     {
@@ -1247,9 +1241,8 @@ internal sealed class TapWindow : Form
                 panel => afterAdjustment ? panel.CanPublish : !requireWheat ||
                     (panel.WheatSelected && panel.HasReadableQuantity &&
                         (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice)), token,
-                maxAttempts: afterAdjustment ? 4 : 6,
-                verifyOnAdb: requireWheat && !afterAdjustment
-                    ? (Func<WheatSalePanel, bool>)(panel => panel.NeedsPriceVerification) : null);
+                frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
+                describe: DescribeSalePanel);
             if (fastPanel != null) return (fastPanel, expectedSize);
         }
 
@@ -1275,13 +1268,8 @@ internal sealed class TapWindow : Form
                 if (frame.Size != expectedSize)
                     throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
                 var screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
-                if (saleLog != null)
-                {
-                    var panel = screen.Panel;
-                    saleLog.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
-                        (panel == null ? " · chưa thấy" : " · lúa=" + panel.WheatSelected +
-                            " · đủ 10=" + panel.QuantityTen + " · giá 1 xu=" + panel.PriceOne), clock);
-                }
+                saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
+                    " · " + DescribeSalePanel(screen.Panel), clock);
                 if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
                 if (!needsQuantity || screen.Panel.HasReadableQuantity) return screen;
 
@@ -1297,6 +1285,11 @@ internal sealed class TapWindow : Form
             ? "Đã bấm chọn Lúa mì nhưng chưa xác nhận được mặt hàng trên màn hình đặt giá."
             : "Chưa nhận diện được màn hình đặt hàng bán. Anh kiểm tra quầy trong scrcpy.");
     }
+
+    private static string DescribeSalePanel(WheatSalePanel panel) => panel == null
+        ? "chưa nhận diện được bảng giá"
+        : "lúa=" + panel.WheatSelected + " · đủ 10=" + panel.QuantityTen + " · giá 1 xu=" + panel.PriceOne +
+            " · nút đăng=" + panel.PublishEnabled;
 
     private Task Replay(RecordedStep[] sequence, CancellationToken token) =>
         Replay(sequence, recordingSize, (int)delay.Value, token);

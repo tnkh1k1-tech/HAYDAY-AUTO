@@ -20,7 +20,6 @@ internal sealed class WheatSalePanel
     public bool CanLowerPrice { get; set; }
     public bool PublishEnabled { get; set; }
     public bool HasReadableQuantity => QuantityTen || CanIncreaseQuantity;
-    public bool NeedsPriceVerification => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity && !PriceOne;
     public bool CanPublish => PublishEnabled && WheatSelected && QuantityTen && PriceOne && !CanIncreaseQuantity;
 }
 
