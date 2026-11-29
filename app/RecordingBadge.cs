@@ -9,6 +9,7 @@ internal sealed class RecordingBadge : Form
     private readonly Label instructions = new Label {
         Dock = DockStyle.Fill, ForeColor = Color.MistyRose
     };
+    private readonly Timer dismiss = new Timer { Interval = 2400 };
 
     public RecordingBadge()
     {
@@ -25,6 +26,10 @@ internal sealed class RecordingBadge : Form
         Font = new Font("Segoe UI", 9);
         Controls.Add(instructions);
         Controls.Add(heading);
+        dismiss.Tick += (sender, args) => {
+            dismiss.Stop();
+            Hide();
+        };
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -43,12 +48,20 @@ internal sealed class RecordingBadge : Form
         }
     }
 
-    public void Display(int count, string detail)
+    public void Display(string title, string detail, bool temporary)
     {
-        heading.Text = "ĐANG GHI  ·  " + count + " điểm";
+        dismiss.Stop();
+        heading.Text = title;
         instructions.Text = detail;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(area.Right - Width - 12, area.Top + 12);
         if (!Visible) Show();
+        if (temporary) dismiss.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) dismiss.Dispose();
+        base.Dispose(disposing);
     }
 }

@@ -8,11 +8,14 @@ internal static class ScrcpyWindow
     public const int HotKeyMessage = 0x0312;
     public const int MarkF6 = 100;
     public const int MarkAlternate = 101;
+    public const int ToggleRecording = 102;
+    private const uint Alt = 0x0001;
     private const uint NoRepeat = 0x4000;
     private const uint Control = 0x0002;
     private const uint Shift = 0x0004;
     private const uint KeyF6 = 0x75;
     private const uint KeyM = 0x4D;
+    private const uint KeyR = 0x52;
     private const uint RootWindow = 2;
 
     public static void EnableDpiAwareness()
@@ -25,7 +28,12 @@ internal static class ScrcpyWindow
         id == MarkF6 ? RegisterHotKey(owner, id, NoRepeat, KeyF6)
             : RegisterHotKey(owner, id, NoRepeat | Control | Shift, KeyM);
 
-    public static void StopMarkHotKey(IntPtr owner, int id) => UnregisterHotKey(owner, id);
+    public static bool StartRecordingHotKey(IntPtr owner) =>
+        RegisterHotKey(owner, ToggleRecording, NoRepeat | Control | Alt, KeyR);
+
+    public static void StopHotKey(IntPtr owner, int id) => UnregisterHotKey(owner, id);
+
+    public static bool IsScrcpyActive() => IsScrcpy(GetForegroundWindow());
 
     public static bool TryReadPoint(Point desktopPoint, out IntPtr window, out Point clientPoint, out Size clientSize)
     {

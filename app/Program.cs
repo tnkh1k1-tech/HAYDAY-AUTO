@@ -50,6 +50,7 @@ internal sealed class TapWindow : Form
     private IntPtr directWindow;
     private bool markF6Installed;
     private bool markAlternateInstalled;
+    private bool toggleRecordingInstalled;
     private MouseClickCapture mouseCapture;
     private RecordingBadge recordingBadge;
     private int receivedClicks;
@@ -59,7 +60,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử chạm qua ADB v6";
+        Text = "Hay Day - Kiểm thử chạm qua ADB v7";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -73,7 +74,7 @@ internal sealed class TapWindow : Form
         });
 
         var hint = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(10, 3, 10, 0),
-            Text = "Bật ghi rồi bấm chuột trái trong hình game ở cửa sổ scrcpy. Bộ đếm tăng sau mỗi điểm." };
+            Text = "Ctrl + Alt + R để bật hoặc dừng ghi ngay trong scrcpy." };
         var side = new Panel { Dock = DockStyle.Right, Width = 210, Padding = new Padding(8, 0, 8, 0) };
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 43 };
         actions.Controls.AddRange(new Control[] { remove, clear });
@@ -86,7 +87,12 @@ internal sealed class TapWindow : Form
         Controls.Add(hint);
         Controls.Add(top);
 
-        Shown += async (sender, args) => await Run(Detect);
+        Shown += async (sender, args) => {
+            toggleRecordingInstalled = ScrcpyWindow.StartRecordingHotKey(Handle);
+            if (!toggleRecordingInstalled)
+                hint.Text = "Ctrl + Alt + R đang bận. Dùng nút Bật ghi và Tắt ghi trong cửa sổ tool.";
+            await Run(Detect);
+        };
         detect.Click += async (sender, args) => await Run(Detect);
         direct.CheckedChanged += async (sender, args) => await ChangeDirectRecording();
         capture.Click += async (sender, args) => await Run(CaptureScreen);
@@ -111,6 +117,9 @@ internal sealed class TapWindow : Form
         preview.Resize += (sender, args) => preview.Invalidate();
         FormClosing += (sender, args) => {
             closing = true;
+            if (toggleRecordingInstalled)
+                ScrcpyWindow.StopHotKey(Handle, ScrcpyWindow.ToggleRecording);
+            toggleRecordingInstalled = false;
             ReleaseDirectRecording();
             recordingBadge?.Dispose();
             active?.Cancel();
@@ -126,6 +135,12 @@ internal sealed class TapWindow : Form
         if (message.Msg == ScrcpyWindow.HotKeyMessage)
         {
             var id = message.WParam.ToInt32();
+            if (id == ScrcpyWindow.ToggleRecording && toggleRecordingInstalled)
+            {
+                if (!closing && direct.Enabled && (ContainsFocus || ScrcpyWindow.IsScrcpyActive()))
+                    direct.Checked = !direct.Checked;
+                return;
+            }
             if ((id == ScrcpyWindow.MarkF6 && markF6Installed) ||
                 (id == ScrcpyWindow.MarkAlternate && markAlternateInstalled))
             {
@@ -144,7 +159,10 @@ internal sealed class TapWindow : Form
             ReleaseDirectRecording();
             direct.Text = "Bật ghi";
             if (wasRecording)
+            {
                 status.Text = "Đã tắt ghi. Các điểm đã ghi vẫn sẵn sàng để chạy.";
+                ShowRecordingBadge("ĐÃ DỪNG GHI  ·  " + points.Count + " điểm", status.Text, temporary: true);
+            }
             return;
         }
 
@@ -152,11 +170,13 @@ internal sealed class TapWindow : Form
         {
             direct.Checked = false;
             status.Text = "Chưa có điện thoại ADB. Kết nối scrcpy rồi bấm Tìm điện thoại.";
+            ShowRecordingBadge("CHƯA BẬT GHI", status.Text, temporary: true);
             return;
         }
 
         direct.Text = "Đang chuẩn bị ghi…";
         status.Text = "Đang lấy kích thước màn hình qua ADB…";
+        ShowRecordingBadge("ĐANG CHUẨN BỊ GHI", status.Text);
         await Run(async token => {
             var frame = await CaptureBitmap(Device, token);
             if (closing || token.IsCancellationRequested)
@@ -182,7 +202,10 @@ internal sealed class TapWindow : Form
         });
 
         if (!closing && mouseCapture == null)
+        {
             direct.Checked = false;
+            ShowRecordingBadge("CHƯA BẬT GHI", status.Text, temporary: true);
+        }
     }
 
     private void ReleaseDirectRecording()
@@ -190,9 +213,9 @@ internal sealed class TapWindow : Form
         mouseCapture?.Dispose();
         mouseCapture = null;
         if (markF6Installed)
-            ScrcpyWindow.StopMarkHotKey(Handle, ScrcpyWindow.MarkF6);
+            ScrcpyWindow.StopHotKey(Handle, ScrcpyWindow.MarkF6);
         if (markAlternateInstalled)
-            ScrcpyWindow.StopMarkHotKey(Handle, ScrcpyWindow.MarkAlternate);
+            ScrcpyWindow.StopHotKey(Handle, ScrcpyWindow.MarkAlternate);
         markF6Installed = markAlternateInstalled = false;
         recordingBadge?.Hide();
         recordingStatus.Visible = false;
@@ -208,9 +231,14 @@ internal sealed class TapWindow : Form
         var counter = "Đã nhận " + receivedClicks + " cú bấm chuột · Đã lưu " + points.Count + " điểm";
         recordingStatus.Text = counter;
         recordingStatus.Visible = true;
+        ShowRecordingBadge("ĐANG GHI  ·  " + points.Count + " điểm", detail ?? "Đã nhận " + receivedClicks + " cú bấm chuột.");
+    }
+
+    private void ShowRecordingBadge(string title, string detail, bool temporary = false)
+    {
         if (recordingBadge == null)
             recordingBadge = new RecordingBadge();
-        recordingBadge.Display(points.Count, detail ?? "Đã nhận " + receivedClicks + " cú bấm chuột.");
+        recordingBadge.Display(title, detail, temporary);
     }
 
     private void OnMouseClick(Point desktopPoint)
