@@ -83,7 +83,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v18";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v19";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -584,39 +584,40 @@ internal sealed class TapWindow : Form
         var serial = Device;
         var collected = 0;
         var confirmed = 0;
+        var listed = new ShopListingHistory();
         string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + confirmed + " lô. ";
-        Task<ShopSnapshot> Move(ShopSnapshot snapshot, bool revealRight, CancellationToken ct) =>
+        Task<ShopMove> Move(ShopSnapshot snapshot, bool revealRight, CancellationToken ct) =>
             MoveShop(serial, snapshot, revealRight, Progress(), ct);
 
-        status.Text = "Đang tìm ô đã bán trong quầy…";
+        status.Text = "Đang quét các ô trong quầy…";
         try
         {
-            var end = await ShopSweep.Run(
+            await ShopSweep.Run(
                 ct => ScanShop(serial, null, ct, searchingFor: ShopSlotState.Sold),
                 Move,
-                (initial, ct) => {
-                    var priorCount = collected;
-                    return WheatSaleBatch.Collect(
-                        (previous, stepToken) => ScanShop(serial, previous, stepToken, searchingFor: ShopSlotState.Sold),
-                        (slot, size, stepToken) => {
-                            status.Text = Progress() + "Đang thu tiền ở ô đã bán…";
-                            return TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, stepToken);
-                        },
-                        count => collected = priorCount + count,
-                        ct, initial);
-                },
-                token);
+                async (initial, offset, ct) => {
+                    bool Eligible(ShopSlot slot) => listed.CanProcess(slot, offset);
 
-            await ShopSweep.RunBackwards(
-                end,
-                Move,
-                (initial, ct) => {
-                    var priorCount = confirmed;
-                    return WheatSaleBatch.Run(
+                    var view = initial;
+                    if (view.Slots.Any(slot => slot.State == ShopSlotState.Sold && Eligible(slot)))
+                    {
+                        var collectedBeforeView = collected;
+                        view = await WheatSaleBatch.Collect(
+                            (previous, stepToken) => ScanShop(serial, previous, stepToken, searchingFor: ShopSlotState.Sold),
+                            (slot, size, stepToken) => {
+                                status.Text = Progress() + "Đang thu tiền ở ô đã bán…";
+                                return TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, stepToken);
+                            },
+                            count => collected = collectedBeforeView + count,
+                            ct, view, Eligible);
+                    }
+
+                    var listedBeforeView = confirmed;
+                    return await WheatSaleBatch.Run(
                         (previous, stepToken) => ScanShop(serial, previous, stepToken),
                         (slot, size, stepToken) => SellShopSlot(serial, slot, size, Progress(), stepToken),
-                        count => confirmed = priorCount + count,
-                        ct, initial);
+                        count => confirmed = listedBeforeView + count,
+                        ct, view, Eligible, slot => listed.Add(slot, offset));
                 },
                 token);
             if (!closing) status.Text = Progress() + "Đã hoàn tất lượt quét quầy.";
@@ -631,7 +632,7 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private async Task<ShopSnapshot> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
+    private async Task<ShopMove> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
         CancellationToken token)
     {
         status.Text = progress + (revealRight ? "Đang tìm thêm cột bên phải…" : "Đang tìm thêm cột bên trái…");
@@ -652,7 +653,8 @@ internal sealed class TapWindow : Form
                 if (after.Slots.Length == 0)
                     throw new InvalidOperationException("Chưa xác nhận được quầy sau khi kéo ngang.");
             }
-            if (ShopSweep.ViewChanged(before, after, area, revealRight)) return after;
+            var shift = ShopSweep.MeasureShift(before, after, area, revealRight, Math.Abs(start.X - end.X));
+            if (shift != 0) return new ShopMove(after, shift);
         }
         return null;
     }

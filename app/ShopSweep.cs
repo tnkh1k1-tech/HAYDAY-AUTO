@@ -1,42 +1,61 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+internal sealed class ShopMove
+{
+    public ShopMove(ShopSnapshot snapshot, int offset)
+    {
+        Snapshot = snapshot;
+        Offset = offset;
+    }
+
+    public ShopSnapshot Snapshot { get; }
+    public int Offset { get; }
+}
+
+internal sealed class ShopListingHistory
+{
+    private readonly List<ShopSlot> listed = new List<ShopSlot>();
+
+    public bool CanProcess(ShopSlot slot, int offset)
+    {
+        var position = InShopCoordinates(slot, offset);
+        return !listed.Any(item => ShopSlotDetector.IsSameSlot(item, position));
+    }
+
+    public void Add(ShopSlot slot, int offset) => listed.Add(InShopCoordinates(slot, offset));
+
+    private static ShopSlot InShopCoordinates(ShopSlot slot, int offset) =>
+        new ShopSlot(slot.State, new Point(slot.Center.X + offset, slot.Center.Y), slot.Scale, slot.Score);
+}
+
 internal static class ShopSweep
 {
     public static async Task<ShopSnapshot> Run(Func<CancellationToken, Task<ShopSnapshot>> scan,
-        Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
+        Func<ShopSnapshot, bool, CancellationToken, Task<ShopMove>> move,
+        Func<ShopSnapshot, int, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
     {
-        var current = await scan(token);
+        var offset = 0;
+        var current = await fillView(await scan(token), offset, token);
         while (true)
         {
             token.ThrowIfCancellationRequested();
             var previous = await move(current, false, token);
             if (previous == null) break;
-            current = previous;
+            offset += previous.Offset;
+            current = await fillView(previous.Snapshot, offset, token);
         }
-        return await ProcessViews(current, move, fillView, revealRight: true, token);
-    }
-
-    public static Task<ShopSnapshot> RunBackwards(ShopSnapshot start,
-        Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token) =>
-        ProcessViews(start, move, fillView, revealRight: false, token);
-
-    private static async Task<ShopSnapshot> ProcessViews(ShopSnapshot current,
-        Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<ShopSnapshot, CancellationToken, Task<ShopSnapshot>> fillView, bool revealRight, CancellationToken token)
-    {
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            current = await fillView(current, token);
-            var next = await move(current, revealRight, token);
+            var next = await move(current, true, token);
             if (next == null) return current;
-            current = next;
+            offset += next.Offset;
+            current = await fillView(next.Snapshot, offset, token);
         }
     }
 
@@ -68,16 +87,19 @@ internal static class ShopSweep
         return !comparison.IsEmpty && comparison.Contains(from) && comparison.Contains(to) && from != to;
     }
 
-    public static bool ViewChanged(ShopSnapshot before, ShopSnapshot after, Rectangle comparison, bool revealRight)
+    public static int MeasureShift(ShopSnapshot before, ShopSnapshot after, Rectangle comparison, bool revealRight,
+        int swipeDistance)
     {
         if (before.PhoneSize != after.PhoneSize || before.ScanSize != after.ScanSize)
             throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước khi kéo quầy.");
 
         var aligned = Difference(before, after, comparison, 0);
-        if (aligned < .12) return false;
+        if (aligned < .12) return 0;
 
         var direction = revealRight ? 1 : -1;
-        for (var shift = 2; shift <= comparison.Width / 2; shift += 2)
+        var bestShift = 0;
+        var bestScore = double.MaxValue;
+        for (var shift = 2; shift <= comparison.Width / 2; shift++)
         {
             var offset = shift * direction;
             var overlap = Rectangle.FromLTRB(
@@ -85,9 +107,13 @@ internal static class ShopSweep
                 comparison.Right - Math.Max(0, offset), comparison.Bottom);
             var moved = Difference(before, after, overlap, offset);
             var unmoved = Difference(before, after, overlap, 0);
-            if (moved + .07 <= unmoved && moved <= .72 * unmoved) return true;
+            if (moved + .07 > unmoved || moved > .72 * unmoved) continue;
+            var score = moved + .001 * Math.Abs(swipeDistance - shift);
+            if (score >= bestScore) continue;
+            bestScore = score;
+            bestShift = offset;
         }
-        return false;
+        return bestShift;
     }
 
     private static double Difference(ShopSnapshot before, ShopSnapshot after, Rectangle area, int offset)
