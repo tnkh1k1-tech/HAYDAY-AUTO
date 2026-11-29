@@ -44,11 +44,13 @@ internal sealed class TapWindow : Form
     private readonly Button openEmptySlot = ButtonFor("Mở ô trống");
     private readonly Button sellWheat = ButtonFor("Bán 10 lúa · 10 xu");
     private readonly Button fillShop = ButtonFor("Bán đến khi đầy");
+    private readonly Button harvestWheat = ButtonFor("Cào lúa");
     private readonly CheckBox toolsToggle = new CheckBox {
         Text = "Công cụ", Appearance = Appearance.Button, AutoSize = true, Padding = new Padding(4, 0, 4, 0)
     };
     private readonly Button saveSalePreset = ButtonFor("Lưu mẫu bán");
     private readonly Button runSalePreset = ButtonFor("Chạy mẫu bán");
+    private readonly Button saveHarvestPreset = ButtonFor("Lưu mẫu cào lúa");
     private readonly NumericUpDown delay = new NumericUpDown {
         Minimum = 250, Maximum = 10000, Increment = 250, Value = 2000, Width = 72
     };
@@ -68,6 +70,9 @@ internal sealed class TapWindow : Form
     private readonly RecordingStore salePresetStore = new RecordingStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "HayDay-Adb-Test", "sale-preset.xml"));
+    private readonly RecordingStore harvestPresetStore = new RecordingStore(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "HayDay-Adb-Test", "harvest-preset.xml"));
     private bool recordingNeedsSave;
     private Bitmap image;
     private ShopSlot[] shopPreviewSlots;
@@ -98,7 +103,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v34";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v35";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -121,7 +126,7 @@ internal sealed class TapWindow : Form
         wheatControls.Controls.AddRange(new Control[] {
             new Label { AutoSize = true, Margin = new Padding(3, 7, 0, 0), Text = "Số lượt" }, saleRepeats, sellWheat
         });
-        sales.Controls.AddRange(new Control[] { wheatControls, fillShop, stop });
+        sales.Controls.AddRange(new Control[] { wheatControls, fillShop, harvestWheat, stop });
 
         var tools = new FlowLayoutPanel {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -135,17 +140,18 @@ internal sealed class TapWindow : Form
         var hint = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(10, 3, 10, 0), Visible = false,
             Text = "Ctrl + Alt + R để bật hoặc dừng ghi trong scrcpy. Có thể ghi cả bấm và kéo chuột." };
         var side = new Panel { Dock = DockStyle.Right, Width = 248, Padding = new Padding(8, 0, 8, 0), Visible = false };
-        var actions = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 114, ColumnCount = 2, RowCount = 3 };
+        var actions = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 152, ColumnCount = 2, RowCount = 4 };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         for (var row = 0; row < actions.RowCount; row++)
             actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / actions.RowCount));
-        foreach (var button in new[] { openFile, saveFile, remove, clear, saveSalePreset, runSalePreset })
+        foreach (var button in new[] { openFile, saveFile, remove, clear, saveSalePreset, runSalePreset, saveHarvestPreset })
         {
             button.AutoSize = false;
             button.Dock = DockStyle.Fill;
             actions.Controls.Add(button);
         }
+        actions.SetColumnSpan(saveHarvestPreset, 2);
         side.Controls.Add(list);
         side.Controls.Add(actions);
         Controls.Add(preview);
@@ -186,8 +192,12 @@ internal sealed class TapWindow : Form
         openEmptySlot.Click += async (sender, args) => await Run(token => CheckShop(true, token));
         sellWheat.Click += async (sender, args) => await Run(token => RunSale(SellWheat, token));
         fillShop.Click += async (sender, args) => await Run(token => RunSale(FillShop, token));
-        saveSalePreset.Click += (sender, args) => SaveSalePreset();
-        runSalePreset.Click += async (sender, args) => await Run(ReplaySalePreset);
+        saveSalePreset.Click += (sender, args) => SavePreset(salePresetStore, "bán hàng");
+        runSalePreset.Click += async (sender, args) => await Run(token => ReplayPreset(salePresetStore,
+            "Chưa có mẫu bán. Mở bản ghi bán hàng rồi bấm Lưu mẫu bán.", token));
+        saveHarvestPreset.Click += (sender, args) => SavePreset(harvestPresetStore, "cào lúa");
+        harvestWheat.Click += async (sender, args) => await Run(token => ReplayPreset(harvestPresetStore,
+            "Chưa có mẫu cào lúa. Ghi hoặc mở bản ghi cào lúa, rồi bấm Lưu mẫu cào lúa.", token, requiresDrag: true));
         clear.Click += (sender, args) => ResetSteps();
         remove.Click += (sender, args) => {
             if (list.SelectedIndex < 0) return;
@@ -1124,7 +1134,7 @@ internal sealed class TapWindow : Form
     {
         if (image == null)
         {
-            var message = toolsToggle.Checked ? "Chưa có ảnh" : "Mở quầy bán hàng trong scrcpy để bắt đầu.";
+            var message = toolsToggle.Checked ? "Chưa có ảnh" : "Mở quầy hoặc ruộng lúa trong scrcpy để bắt đầu.";
             TextRenderer.DrawText(graphics, message, Font, preview.ClientRectangle, Color.WhiteSmoke,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
@@ -1243,25 +1253,26 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private void SaveSalePreset()
+    private void SavePreset(RecordingStore store, string name)
     {
         try
         {
-            salePresetStore.Save(recordingSize, (int)delay.Value, steps);
-            status.Text = "Đã lưu " + steps.Count + " bước làm mẫu bán hàng.";
+            store.Save(recordingSize, (int)delay.Value, steps);
+            status.Text = "Đã lưu " + steps.Count + " bước làm mẫu " + name + ".";
         }
         catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
         {
-            status.Text = "Chưa lưu được mẫu bán hàng. " + error.Message;
+            status.Text = "Chưa lưu được mẫu " + name + ". " + error.Message;
         }
     }
 
-    private async Task ReplaySalePreset(CancellationToken token)
+    private async Task ReplayPreset(RecordingStore store, string missingMessage, CancellationToken token, bool requiresDrag = false)
     {
-        var preset = salePresetStore.Load();
-        if (preset == null || preset.Steps.Length == 0)
+        var preset = store.Load();
+        if (preset == null || preset.Steps.Length == 0 || (requiresDrag && !preset.Steps.Any(step => step.IsDrag)))
         {
-            status.Text = "Chưa có mẫu bán. Mở bản ghi bán hàng rồi bấm Lưu mẫu bán.";
+            toolsToggle.Checked = true;
+            status.Text = missingMessage;
             return;
         }
 
@@ -1336,7 +1347,8 @@ internal sealed class TapWindow : Form
         openFile.Enabled = idle && mouseCapture == null;
         saveFile.Enabled = openFile.Enabled && steps.Count > 0;
         saveSalePreset.Enabled = saveFile.Enabled;
-        runSalePreset.Enabled = ready && mouseCapture == null;
+        saveHarvestPreset.Enabled = saveFile.Enabled && steps.Any(step => step.IsDrag);
+        harvestWheat.Enabled = runSalePreset.Enabled = ready && mouseCapture == null;
         scanShop.Enabled = openEmptySlot.Enabled = ready;
         saleRepeats.Enabled = sellWheat.Enabled = fillShop.Enabled = ready && mouseCapture == null;
         stop.Enabled = !idle;

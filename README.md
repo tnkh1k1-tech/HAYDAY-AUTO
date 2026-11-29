@@ -8,7 +8,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
 3. Kiểm tra `adb devices -l` và kết nối scrcpy với điện thoại.
 
-Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 10 xu**, **Bán đến khi đầy** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
+Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 10 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
 ## Lưu và dùng lại bản ghi
 
@@ -34,3 +34,8 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 - Mở bản ghi bán hàng đã thử thành công rồi bấm **Lưu mẫu bán**. Mẫu giữ đúng thứ tự các bước, kích thước màn hình và thời gian chờ đã ghi.
 - Đưa game về màn hình ban đầu của mẫu rồi bấm **Chạy mẫu bán**. Mẫu vẫn giữ nguyên khi dùng bản ghi khác để cào lúa.
+
+## Cào lúa
+
+1. Mở hoặc ghi một bản cào lúa có ít nhất một bước **Kéo**. Dừng ghi rồi bấm **Công cụ → Lưu mẫu cào lúa**. Tool lưu mẫu riêng để dùng lại sau khi đóng ứng dụng.
+2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi rồi bấm **Cào lúa** để chạy mẫu một lần. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng giữa chừng.
