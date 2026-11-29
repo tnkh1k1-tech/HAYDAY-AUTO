@@ -87,12 +87,14 @@ internal static class ScrcpyWindow
         return window;
     }
 
-    public static IntPtr TryFocusSingleWindow()
+    public static IntPtr FindSaleWindow()
     {
         var window = FindSingleVisibleWindow();
-        if (window == IntPtr.Zero || IsIconic(window)) return IntPtr.Zero;
-        return GetForegroundWindow() == window || SetForegroundWindow(window) ? window : IntPtr.Zero;
+        return window != IntPtr.Zero && !IsIconic(window) ? window : IntPtr.Zero;
     }
+
+    public static bool TryFocusWindow(IntPtr window) => IsScrcpy(window) && !IsIconic(window) &&
+        (GetForegroundWindow() == window || SetForegroundWindow(window));
 
     public static bool IsUncovered(IntPtr window, Rectangle imageBounds)
     {

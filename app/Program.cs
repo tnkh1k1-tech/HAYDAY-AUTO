@@ -72,8 +72,9 @@ internal sealed class TapWindow : Form
     private AdbSaleCapture saleCapture = new AdbSaleCapture();
     private ScrcpySaleScreen saleScreen;
     private bool selling;
-    private bool triedFastSale;
+    private IntPtr saleWindowCandidate;
     private int fastSaleChecks;
+    private int fastSaleClicks;
     private Size recordingSize;
     private Size directSize;
     private IntPtr directWindow;
@@ -93,7 +94,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v26";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v27";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -212,7 +213,7 @@ internal sealed class TapWindow : Form
             var id = message.WParam.ToInt32();
             if (id == ScrcpyWindow.ToggleRecording && toggleRecordingInstalled)
             {
-                if (!closing && (ContainsFocus || ScrcpyWindow.IsScrcpyActive()))
+                if (!closing && (selling || ContainsFocus || ScrcpyWindow.IsScrcpyActive()))
                 {
                     if (replaying || selling) active?.Cancel();
                     else if (direct.Enabled) direct.Checked = !direct.Checked;
@@ -438,28 +439,25 @@ internal sealed class TapWindow : Form
             if (attempt > 0) await Task.Delay(80, token);
             var fresh = DecodeScreenshot(await Adb.Capture(serial, token));
             if (fresh == null) continue;
-            if (selling && !triedFastSale)
+            if (saleWindowCandidate != IntPtr.Zero)
             {
-                triedFastSale = true;
-                if (devices.Items.Count == 1 && toggleRecordingInstalled)
+                var window = saleWindowCandidate;
+                saleWindowCandidate = IntPtr.Zero;
+                try
                 {
-                    try
+                    if (ScrcpyWindow.TryFocusWindow(window))
                     {
-                        var window = ScrcpyWindow.TryFocusSingleWindow();
-                        if (window != IntPtr.Zero)
-                        {
-                            await Task.Delay(60, token);
-                            saleScreen = ScrcpySaleScreen.TryBind(window, fresh);
-                        }
+                        await Task.Delay(60, token);
+                        saleScreen = ScrcpySaleScreen.TryBind(window, fresh);
                     }
-                    catch (ArgumentException) { saleScreen = null; }
-                    catch (ExternalException) { saleScreen = null; }
-                    catch (InvalidOperationException) { saleScreen = null; }
-                    catch
-                    {
-                        fresh.Dispose();
-                        throw;
-                    }
+                }
+                catch (ArgumentException) { saleScreen = null; }
+                catch (ExternalException) { saleScreen = null; }
+                catch (InvalidOperationException) { saleScreen = null; }
+                catch
+                {
+                    fresh.Dispose();
+                    throw;
                 }
             }
             return fresh;
@@ -636,9 +634,16 @@ internal sealed class TapWindow : Form
         CancellationToken token)
     {
         var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
-        if (saleScreen == null) return await saleCapture.Tap(serial, point.X, point.Y, token);
-        await Adb.Tap(serial, point.X, point.Y, token);
-        return null;
+        if (saleScreen != null)
+        {
+            if (saleScreen.TryClick(point, phone, token))
+            {
+                fastSaleClicks++;
+                return null;
+            }
+            saleScreen = null;
+        }
+        return await saleCapture.Tap(serial, point.X, point.Y, token);
     }
 
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
@@ -647,22 +652,44 @@ internal sealed class TapWindow : Form
     private async Task RunSale(Func<CancellationToken, Task> action, CancellationToken token)
     {
         selling = true;
-        triedFastSale = false;
         fastSaleChecks = 0;
+        fastSaleClicks = 0;
+        var windowState = WindowState;
+        var minimizedForSale = false;
         var elapsed = Stopwatch.StartNew();
         try
         {
+            if (devices.Items.Count == 1 && toggleRecordingInstalled)
+            {
+                saleWindowCandidate = ScrcpyWindow.FindSaleWindow();
+                if (saleWindowCandidate != IntPtr.Zero && ScrcpyWindow.TryClientBounds(saleWindowCandidate, out var client))
+                {
+                    ScrcpyWindow.TryFocusWindow(saleWindowCandidate);
+                    if (WindowState != FormWindowState.Minimized && Bounds.IntersectsWith(client))
+                    {
+                        WindowState = FormWindowState.Minimized;
+                        minimizedForSale = true;
+                    }
+                }
+            }
+
             await action(token);
             if (!closing)
             {
-                status.Text += " " + elapsed.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây.";
-                if (fastSaleChecks > 0) status.Text += " Xác nhận nhanh qua scrcpy " + fastSaleChecks + " lần.";
+                status.Text = status.Text.TrimEnd() + " " + elapsed.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây.";
+                if (fastSaleClicks > 0 || fastSaleChecks > 0)
+                    status.Text += " Scrcpy bấm " + fastSaleClicks + " lần, xác nhận " + fastSaleChecks + " lần.";
+                else
+                    status.Text += " Dùng ảnh ADB.";
             }
         }
         finally
         {
             saleScreen = null;
+            saleWindowCandidate = IntPtr.Zero;
             selling = false;
+            if (minimizedForSale && !closing && WindowState == FormWindowState.Minimized)
+                WindowState = windowState;
         }
     }
 
@@ -672,7 +699,7 @@ internal sealed class TapWindow : Form
         if (saleScreen == null) return null;
         if (saleScreen.PhoneSize == expectedSize)
         {
-            for (var attempt = 0; attempt < 4; attempt++)
+            for (var attempt = 0; attempt < 6; attempt++)
             {
                 await Task.Delay(attempt == 0 ? 40 : 50, token);
                 using (var frame = saleScreen.TryCapture())
@@ -777,14 +804,6 @@ internal sealed class TapWindow : Form
         CancellationToken token)
     {
         status.Text = prefix + "Đang thu tiền ở ô đã bán…";
-        if (saleScreen != null)
-        {
-            var scan = new Size(ShopSlotDetector.ScanWidth, ScanHeight(size, ShopSlotDetector.ScanWidth));
-            var phonePoint = ScanPointToPhone(slot.Center, size, scan);
-            if (saleScreen.TryClick(phonePoint, size, token))
-                return await ReadAfterShopAction(serial, slot, size, null, token);
-            saleScreen = null;
-        }
         var captured = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
         return await ReadAfterShopAction(serial, slot, size, captured, token);
     }
