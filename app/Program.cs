@@ -62,6 +62,7 @@ internal sealed class TapWindow : Form
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 55, Padding = new Padding(10, 8, 10, 0),
         Text = "Đang tìm điện thoại qua ADB…", AutoEllipsis = true };
+    private readonly ToolTip saleDetails = new ToolTip { AutoPopDelay = 15000 };
     private readonly Label recordingStatus = new Label { Dock = DockStyle.Top, Height = 30,
         Padding = new Padding(10, 4, 10, 0), Visible = false, ForeColor = Color.Firebrick };
     private readonly List<RecordedStep> steps = new List<RecordedStep>();
@@ -86,6 +87,8 @@ internal sealed class TapWindow : Form
     private IntPtr saleWindowCandidate;
     private int fastSaleChecks;
     private int saleFrameMisses;
+    private readonly List<(TimeSpan Duration, int AdbFallbacks, bool Collected)> saleLotTimes =
+        new List<(TimeSpan Duration, int AdbFallbacks, bool Collected)>();
     private bool shortenSaleProbe;
     private Size recordingSize;
     private Color[] recordingReference;
@@ -107,7 +110,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v39";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v40";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -237,6 +240,7 @@ internal sealed class TapWindow : Form
             toggleRecordingInstalled = false;
             ReleaseDirectRecording();
             recordingBadge?.Dispose();
+            saleDetails.Dispose();
             active?.Cancel();
             image?.Dispose();
         };
@@ -426,6 +430,7 @@ internal sealed class TapWindow : Form
         using (var operation = new CancellationTokenSource())
         {
             active = operation;
+            saleDetails.SetToolTip(status, null);
             UpdateButtons();
             try { await action(operation.Token); }
             catch (OperationCanceledException)
@@ -703,6 +708,7 @@ internal sealed class TapWindow : Form
         triedSaleTapSession = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
+        saleLotTimes.Clear();
         shortenSaleProbe = false;
         var windowState = WindowState;
         var minimizedForSale = false;
@@ -731,6 +737,7 @@ internal sealed class TapWindow : Form
                     status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
                 if (saleFrameMisses > 0) status.Text += " Chuyển sang ảnh ADB " + saleFrameMisses + " lần.";
                 else if (fastSaleChecks == 0) status.Text += " Dùng ảnh ADB.";
+                ShowSaleLotTimes();
             }
         }
         finally
@@ -745,8 +752,20 @@ internal sealed class TapWindow : Form
         }
     }
 
+    private void ShowSaleLotTimes()
+    {
+        if (saleLotTimes.Count == 0) return;
+        var details = saleLotTimes.Select((lot, i) => "Lô " + (i + 1) + " mất " +
+            lot.Duration.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây" +
+            (lot.Collected ? " · Có thu tiền" : string.Empty) +
+            (lot.AdbFallbacks > 0 ? " · Chụp lại ADB " + lot.AdbFallbacks + " lần" : string.Empty)).ToArray();
+        var slowest = saleLotTimes.IndexOf(saleLotTimes.OrderByDescending(lot => lot.Duration).First());
+        status.Text += " " + details[slowest] + ".";
+        saleDetails.SetToolTip(status, string.Join(Environment.NewLine, details));
+    }
+
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
-        Func<T, bool> confirmed, CancellationToken token, int maxAttempts = 6) where T : class
+        Func<T, bool> confirmed, CancellationToken token, int maxAttempts = 6, Func<T, bool> verifyOnAdb = null) where T : class
     {
         var source = saleScreen;
         if (source == null) return null;
@@ -757,6 +776,7 @@ internal sealed class TapWindow : Form
         }
 
         var attempts = shortenSaleProbe ? Math.Min(4, maxAttempts) : maxAttempts;
+        var consecutiveRechecks = 0;
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -765,10 +785,14 @@ internal sealed class TapWindow : Form
             {
                 if (frame == null) break;
                 var result = await read(frame);
-                if (result == null || !confirmed(result)) continue;
-                shortenSaleProbe = false;
-                fastSaleChecks++;
-                return result;
+                if (result != null && confirmed(result))
+                {
+                    shortenSaleProbe = false;
+                    fastSaleChecks++;
+                    return result;
+                }
+                consecutiveRechecks = result != null && verifyOnAdb?.Invoke(result) == true ? consecutiveRechecks + 1 : 0;
+                if (consecutiveRechecks == 2) break;
             }
         }
 
@@ -800,6 +824,8 @@ internal sealed class TapWindow : Form
             var view = start.Shop;
             if (start.Panel != null)
             {
+                var started = Stopwatch.StartNew();
+                var misses = saleFrameMisses;
                 var captured = await PublishWheat(serial, (start.Panel, start.Size), Progress(), token);
                 bool HasListing(ShopSnapshot snapshot) => snapshot.Slots.Any(slot => slot.State != ShopSlotState.Empty);
                 view = await TryReadSaleShop(start.Size, null, HasListing, token, ShopSlotState.Sold);
@@ -814,6 +840,7 @@ internal sealed class TapWindow : Form
                         throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
                 }
                 completed++;
+                saleLotTimes.Add((started.Elapsed, saleFrameMisses - misses, false));
             }
 
             var finalView = await ShopSweep.Run(
@@ -843,8 +870,19 @@ internal sealed class TapWindow : Form
         CancellationToken token, int remaining = int.MaxValue, bool collectAndRefill = false)
     {
         bool Eligible(ShopSlot slot) => listed.CanProcess(slot, offset);
-        Task<ShopSnapshot> Collect(ShopSlot slot, Size size, CancellationToken ct) =>
-            CollectShopSlot(serial, slot, size, progress(), ct);
+        var lotTime = new Stopwatch();
+        var startingMisses = 0;
+        var lotCollected = false;
+        Task<ShopSnapshot> Collect(ShopSlot slot, Size size, CancellationToken ct)
+        {
+            if (collectAndRefill)
+            {
+                startingMisses = saleFrameMisses;
+                lotCollected = true;
+                lotTime.Restart();
+            }
+            return CollectShopSlot(serial, slot, size, progress(), ct);
+        }
         Task<ShopSnapshot> Confirm(ShopSlot slot, CancellationToken ct) =>
             ScanShop(serial, slot, ct, searchingFor: slot.State, confirmOnly: true);
         if (!collectAndRefill && view.Slots.Any(slot => slot.State == ShopSlotState.Sold && Eligible(slot)))
@@ -859,8 +897,20 @@ internal sealed class TapWindow : Form
             (previous, ct) => ScanShop(serial, previous, ct,
                 searchingFor: collectAndRefill && (previous == null || previous.State == ShopSlotState.Sold)
                     ? ShopSlotState.Sold : ShopSlotState.Empty),
-            (slot, size, ct) => SellShopSlot(serial, slot, size, progress(), ct),
-            count => reportPosted(posted + count), token, view, Eligible, slot => listed.Add(slot, offset), remaining,
+            (slot, size, ct) => {
+                if (!lotTime.IsRunning)
+                {
+                    startingMisses = saleFrameMisses;
+                    lotTime.Start();
+                }
+                return SellShopSlot(serial, slot, size, progress(), ct);
+            },
+            count => {
+                saleLotTimes.Add((lotTime.Elapsed, saleFrameMisses - startingMisses, lotCollected));
+                lotTime.Reset();
+                lotCollected = false;
+                reportPosted(posted + count);
+            }, token, view, Eligible, slot => listed.Add(slot, offset), remaining,
             collectAndRefill ? Collect : null, () => reportCollected(++collected), scanAfterAction: Confirm);
     }
 
@@ -1047,7 +1097,8 @@ internal sealed class TapWindow : Form
             var probes = 0;
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2)).Panel,
-                panel => !requireWheat || panel.CanPublish, token);
+                panel => !requireWheat || panel.CanPublish, token,
+                verifyOnAdb: requireWheat ? (Func<WheatSalePanel, bool>)(panel => panel.NeedsPriceVerification) : null);
             if (fastPanel != null) return (fastPanel, expectedSize);
         }
 
