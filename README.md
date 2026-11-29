@@ -31,6 +31,7 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 - Tool gửi thao tác thu tiền, mở ô, chọn lúa và đăng bán qua ADB. Khi đọc được ảnh từ scrcpy, tool thử dùng chung một phiên ADB cho các cú bấm. Tool có thể tạm thu nhỏ cửa sổ điều khiển nếu hai cửa sổ chồng lên nhau. Nếu ảnh chưa xác nhận được thao tác hoặc cửa sổ bị che, tool chụp lại qua ADB. Bấm **Ctrl + Alt + R** để dừng lượt bán. Tool mở lại cửa sổ điều khiển sau khi chạy và hiển thị thời gian cùng số lần xác nhận qua scrcpy nếu đã dùng.
 - Sau khi bán, rê chuột vào dòng kết quả để xem thời gian kiểm tra đầu lượt, thời gian kéo ngang và thời gian từng lô. Tool ưu tiên đọc các ô từ scrcpy khi quầy đã dừng trượt. Nếu Android hỗ trợ dịch vụ chạm trực tiếp thì phiên ADB dùng dịch vụ đó.
 - Mỗi lần bấm nút bán, tool ghi diễn biến và thời gian từng bước vào `%LOCALAPPDATA%\HayDay-Adb-Test\sale-latest.log`. File chứa lượt gần nhất. Mở từ PowerShell bằng `Get-Content "$env:LOCALAPPDATA\HayDay-Adb-Test\sale-latest.log" -Encoding UTF8`.
+- Nếu scrcpy chưa xác nhận được giá 1 xu nhưng ảnh ADB xác nhận được, tool lưu một cặp ảnh cắt vùng giá `price-scrcpy.png` và `price-adb.png` trong cùng thư mục. Dòng log **Đã lưu cặp ảnh vùng giá** cho biết cặp ảnh thuộc lượt vừa chạy.
 
 ## Mẫu bán hàng
 
