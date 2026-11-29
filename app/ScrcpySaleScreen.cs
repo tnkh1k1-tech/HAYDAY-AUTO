@@ -11,6 +11,7 @@ internal sealed class ScrcpySaleScreen
     private readonly IntPtr window;
     private readonly Rectangle imageBounds;
     public Size PhoneSize { get; }
+    public IntPtr Window => window;
 
     private ScrcpySaleScreen(IntPtr window, Rectangle imageBounds, Size phoneSize)
     {

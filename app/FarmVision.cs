@@ -1,0 +1,200 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+
+internal sealed class FarmFrame
+{
+    public FarmFrame(Size size, byte[] pixels)
+    {
+        Size = size;
+        Pixels = pixels;
+    }
+
+    public Size Size { get; }
+    public byte[] Pixels { get; }
+    public Rectangle Bounds => new Rectangle(Point.Empty, Size);
+}
+
+internal static class FarmVision
+{
+    public const int Width = 512;
+
+    public static Rectangle[] FindRipeWheat(FarmFrame frame, CancellationToken token)
+    {
+        var width = frame.Size.Width;
+        var height = frame.Size.Height;
+        // The outer bands contain game buttons and can move the view during a drag.
+        var area = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 94 / 100, height * 83 / 100);
+        var mask = new bool[width * height];
+        for (var y = area.Top; y < area.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = area.Left; x < area.Right; x++) mask[y * width + x] = IsGold(frame.Pixels, 3 * (y * width + x));
+        }
+
+        var queue = new int[mask.Length];
+        var fields = new List<Rectangle>();
+        for (var y = area.Top; y < area.Bottom; y++)
+        for (var x = area.Left; x < area.Right; x++)
+        {
+            if (!mask[y * width + x]) continue;
+            var count = 0;
+            AddPixel(y * width + x, mask, queue, ref count);
+            var left = x;
+            var right = x;
+            var top = y;
+            var bottom = y;
+            for (var next = 0; next < count; next++)
+            {
+                var index = queue[next];
+                var column = index % width;
+                var row = index / width;
+                left = Math.Min(left, column);
+                right = Math.Max(right, column);
+                top = Math.Min(top, row);
+                bottom = Math.Max(bottom, row);
+                AddPixel(index - 1, mask, queue, ref count);
+                AddPixel(index + 1, mask, queue, ref count);
+                AddPixel(index - width, mask, queue, ref count);
+                AddPixel(index + width, mask, queue, ref count);
+            }
+
+            var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+            if (box.Left == area.Left || box.Right == area.Right || box.Top == area.Top || box.Bottom == area.Bottom)
+                continue;
+            if (box.Width >= 9 && box.Height >= 8 && box.Width < width / 4 && box.Height < height / 3 &&
+                box.Width <= box.Height * 2.3 && box.Height <= box.Width * 2.3 &&
+                count >= box.Width * box.Height * .52 && HasFieldSurroundings(frame, box)) fields.Add(box);
+        }
+        return fields.OrderByDescending(box => box.Width * box.Height).ToArray();
+    }
+
+    public static Point Center(Rectangle box) => new Point(box.Left + box.Width / 2, box.Top + box.Height / 2);
+
+    public static bool WasHarvested(FarmFrame before, FarmFrame after, Rectangle crop) =>
+        before.Size == after.Size && CountGold(before, crop) > 0 && CountGold(after, crop) * 3 <= CountGold(before, crop) * 2;
+
+    public static bool SameView(FarmFrame before, FarmFrame after, Rectangle[] harvestedAreas)
+    {
+        if (before.Size != after.Size) return false;
+        var matching = 0;
+        var samples = 0;
+        for (var y = before.Size.Height / 10; y < before.Size.Height * 8 / 10; y += 9)
+        for (var x = before.Size.Width / 10; x < before.Size.Width * 9 / 10; x += 9)
+        {
+            if (harvestedAreas.Any(area => area.Contains(x, y))) continue;
+            var i = (y * before.Size.Width + x) * 3;
+            var difference = Math.Abs(before.Pixels[i] - after.Pixels[i]) + Math.Abs(before.Pixels[i + 1] - after.Pixels[i + 1]) +
+                Math.Abs(before.Pixels[i + 2] - after.Pixels[i + 2]);
+            if (difference < 70) matching++;
+            samples++;
+        }
+        return samples >= 40 && matching * 100 >= samples * 82;
+    }
+
+    public static Point? FindTemplate(FarmFrame frame, FarmFrame template, Rectangle search, CancellationToken token)
+    {
+        const int sampleCount = 8;
+        const double acceptance = 25;
+        var reference = new byte[sampleCount * sampleCount * 3];
+        for (var y = 0; y < sampleCount; y++)
+        for (var x = 0; x < sampleCount; x++)
+        {
+            var ty = (2 * y + 1) * template.Size.Height / (2 * sampleCount);
+            var tx = (2 * x + 1) * template.Size.Width / (2 * sampleCount);
+            Array.Copy(template.Pixels, (ty * template.Size.Width + tx) * 3, reference, (y * sampleCount + x) * 3, 3);
+        }
+
+        if (reference.Max() - reference.Min() < 60) return null;
+        var hits = new List<(Point Center, double Error)>();
+        foreach (var scale in new[] { .7, .8, .9, 1, 1.1, 1.25, 1.4 })
+        {
+            var width = (int)Math.Round(template.Size.Width * scale);
+            var height = (int)Math.Round(template.Size.Height * scale);
+            var limits = Rectangle.Intersect(search, Rectangle.FromLTRB(width / 2, height / 2,
+                frame.Size.Width - width / 2, frame.Size.Height - height / 2));
+            for (var y = limits.Top; y < limits.Bottom; y += 2)
+            {
+                token.ThrowIfCancellationRequested();
+                for (var x = limits.Left; x < limits.Right; x += 2)
+                {
+                    var error = MatchError(frame, reference, sampleCount, x - width / 2, y - height / 2, width, height);
+                    if (error <= acceptance + 3) hits.Add((new Point(x, y), error));
+                }
+            }
+        }
+
+        if (hits.Count == 0) return null;
+        var ranked = hits.OrderBy(hit => hit.Error).ToArray();
+        var best = ranked[0];
+        var separated = Math.Max(9, Math.Min(template.Size.Width, template.Size.Height) / 2);
+        if (best.Error > acceptance || ranked.Skip(1).Any(hit => hit.Error < best.Error + 3 &&
+            (Math.Abs(hit.Center.X - best.Center.X) > separated || Math.Abs(hit.Center.Y - best.Center.Y) > separated))) return null;
+        return best.Center;
+    }
+
+    private static double MatchError(FarmFrame frame, byte[] reference, int samples, int left, int top, int width, int height)
+    {
+        var error = 0;
+        var index = 0;
+        for (var y = 0; y < samples; y++)
+        for (var x = 0; x < samples; x++)
+        {
+            var row = top + (2 * y + 1) * height / (2 * samples);
+            var column = left + (2 * x + 1) * width / (2 * samples);
+            var position = (row * frame.Size.Width + column) * 3;
+            error += Math.Abs(frame.Pixels[position] - reference[index++]);
+            error += Math.Abs(frame.Pixels[position + 1] - reference[index++]);
+            error += Math.Abs(frame.Pixels[position + 2] - reference[index++]);
+            if (error > reference.Length * 28) return double.MaxValue;
+        }
+        return (double)error / reference.Length;
+    }
+
+    private static bool HasFieldSurroundings(FarmFrame frame, Rectangle crop)
+    {
+        var fringe = crop;
+        fringe.Inflate(4, 4);
+        fringe.Intersect(frame.Bounds);
+        var terrain = 0;
+        var total = 0;
+        for (var y = fringe.Top; y < fringe.Bottom; y++)
+        for (var x = fringe.Left; x < fringe.Right; x++)
+        {
+            if (crop.Contains(x, y)) continue;
+            total++;
+            var index = 3 * (y * frame.Size.Width + x);
+            var r = frame.Pixels[index];
+            var g = frame.Pixels[index + 1];
+            var b = frame.Pixels[index + 2];
+            if (g >= 65 && g - b >= 24 && g >= r * .86 && !IsGold(frame.Pixels, index)) terrain++;
+        }
+        return terrain * 100 >= total * 28;
+    }
+
+    private static int CountGold(FarmFrame frame, Rectangle area)
+    {
+        var pixels = 0;
+        for (var y = area.Top; y < area.Bottom; y++)
+        for (var x = area.Left; x < area.Right; x++)
+            if (IsGold(frame.Pixels, 3 * (y * frame.Size.Width + x))) pixels++;
+        return pixels;
+    }
+
+    private static bool IsGold(byte[] rgb, int index)
+    {
+        var r = rgb[index];
+        var g = rgb[index + 1];
+        var b = rgb[index + 2];
+        return r >= 195 && g >= 126 && b <= 130 && r - b >= 90 && g - b >= 57 && g >= r * .62;
+    }
+
+    private static void AddPixel(int index, bool[] mask, int[] queue, ref int count)
+    {
+        if (!mask[index]) return;
+        mask[index] = false;
+        queue[count++] = index;
+    }
+}
