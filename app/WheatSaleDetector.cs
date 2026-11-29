@@ -1,0 +1,251 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+
+internal sealed class WheatSalePanel
+{
+    public Point Publish { get; set; }
+    public Point QuantityPlus { get; set; }
+    public Point PricePlus { get; set; }
+    public Point LowerPrice { get; set; }
+    public Point? WheatItem { get; set; }
+    public bool WheatSelected { get; set; }
+    public bool QuantityTen { get; set; }
+    public bool PriceTen { get; set; }
+    public bool CanIncreaseQuantity { get; set; }
+    public bool CanIncreasePrice { get; set; }
+    public bool CanLowerPrice { get; set; }
+    public bool CanPublish => WheatSelected && QuantityTen && PriceTen && !CanIncreaseQuantity;
+}
+
+internal static partial class WheatSaleDetector
+{
+    public const int ScanWidth = 960;
+    private const double CloseX = 699.5;
+    private const double CloseY = 48.5;
+
+    public static WheatSalePanel Find(byte[] rgb, int width, int height, CancellationToken token)
+    {
+        var frame = new SaleFrame(rgb, width, height);
+        Transform? best = null;
+        var bestScore = .89;
+        foreach (var box in CloseButtonCandidates(rgb, width, height, token))
+        {
+            var initialScale = (box.Width + box.Height) / 62.0;
+            var x = box.Left + (box.Width - 1) / 2.0;
+            var y = box.Top + (box.Height - 1) / 2.0;
+            for (var n = -12; n <= 12; n++)
+            {
+                var map = new Transform(x, y, initialScale * (1 + .012 * n));
+                if (!frame.IsGoldButton(map, 581, 450)) continue;
+                var value = frame.Match(map, Publish, 0, 0, out var shiftY);
+                if (value <= bestScore) continue;
+                bestScore = value;
+                best = new Transform(x, y, map.Scale * (402 + shiftY) / 402);
+            }
+        }
+        if (!best.HasValue) return null;
+
+        var layout = best.Value;
+        var selected = frame.Match(layout, WheatTitle, 0, 0, out _) >= .88;
+        return new WheatSalePanel {
+            Publish = layout.At(581, 449),
+            QuantityPlus = layout.At(661, 137),
+            PricePlus = layout.At(662, 212),
+            LowerPrice = layout.At(547, 257),
+            WheatSelected = selected,
+            QuantityTen = frame.Match(layout, QuantityTen, 0, 0, out _,
+                new Rectangle(527, 124, 7, 22), new Rectangle(583, 123, 6, 19)) >= .92,
+            PriceTen = frame.Match(layout, PriceTen, 0, 0, out _,
+                new Rectangle(546, 201, 24, 25), new Rectangle(602, 201, 6, 18)) >= .92,
+            CanIncreaseQuantity = frame.IsGoldButton(layout, 661, 137),
+            CanIncreasePrice = frame.IsGoldButton(layout, 662, 212),
+            CanLowerPrice = frame.IsGoldButton(layout, 547, 257),
+            WheatItem = selected ? (Point?)null : FindWheatItem(frame, layout)
+        };
+    }
+
+    private static Point? FindWheatItem(SaleFrame frame, Transform layout)
+    {
+        var matches = new List<Tuple<Point, double>>();
+        foreach (var y in new[] { 0, 80, 161, 243, 320 })
+        foreach (var x in new[] { 0, 100, 202 })
+        {
+            var score = frame.Match(layout, WheatItem, x, y, out _);
+            if (score >= .85) matches.Add(Tuple.Create(layout.At(190 + x, 129 + y), score));
+        }
+        var best = matches.OrderByDescending(match => match.Item2).Take(2).ToArray();
+        return best.Length == 0 || (best.Length == 2 && best[0].Item2 - best[1].Item2 < .05)
+            ? (Point?)null : best[0].Item1;
+    }
+
+    private static IEnumerable<Rectangle> CloseButtonCandidates(byte[] rgb, int width, int height, CancellationToken token)
+    {
+        var mask = new bool[width * height];
+        for (var i = 0; i < mask.Length; i++)
+        {
+            var pixel = 3 * i;
+            var r = rgb[pixel];
+            var g = rgb[pixel + 1];
+            mask[i] = r >= 212 && g <= 105 && rgb[pixel + 2] <= 100 && r - g >= 112;
+        }
+        var queue = new int[mask.Length];
+        for (var i = 0; i < mask.Length; i++)
+        {
+            if (i % width == 0) token.ThrowIfCancellationRequested();
+            if (!mask[i]) continue;
+            var count = 0;
+            AddPixel(i, mask, queue, ref count);
+            var left = width;
+            var right = 0;
+            var top = height;
+            var bottom = 0;
+            for (var start = 0; start < count; start++)
+            {
+                var current = queue[start];
+                var x = current % width;
+                var y = current / width;
+                left = Math.Min(left, x);
+                right = Math.Max(right, x);
+                top = Math.Min(top, y);
+                bottom = Math.Max(bottom, y);
+                if (x > 0) AddPixel(current - 1, mask, queue, ref count);
+                if (x < width - 1) AddPixel(current + 1, mask, queue, ref count);
+                if (y > 0) AddPixel(current - width, mask, queue, ref count);
+                if (y < height - 1) AddPixel(current + width, mask, queue, ref count);
+            }
+            var w = right - left + 1;
+            var h = bottom - top + 1;
+            if (w >= 8 && w <= 85 && h >= 8 && h <= 85 && w >= .75 * h && w <= 1.35 * h &&
+                count >= .32 * w * h && count <= .77 * w * h)
+                yield return new Rectangle(left, top, w, h);
+        }
+    }
+
+    private static void AddPixel(int index, bool[] mask, int[] queue, ref int count)
+    {
+        if (!mask[index]) return;
+        mask[index] = false;
+        queue[count++] = index;
+    }
+
+    private readonly struct Transform
+    {
+        private readonly double x, y;
+        public Transform(double x, double y, double scale)
+        {
+            this.x = x;
+            this.y = y;
+            Scale = scale;
+        }
+
+        public double Scale { get; }
+        public Point At(int referenceX, int referenceY) =>
+            new Point((int)Math.Round(x + (referenceX - CloseX) * Scale),
+                (int)Math.Round(y + (referenceY - CloseY) * Scale));
+    }
+
+    private sealed class SaleFrame
+    {
+        private const byte Ink = 1;
+        private const byte Wheat = 2;
+        private const byte Gold = 4;
+        private readonly int width, height;
+        private readonly byte[] colors;
+        private static readonly Rectangle ZeroLeftStroke = new Rectangle(588, 210, 3, 8);
+        private static readonly Rectangle ZeroRightStroke = new Rectangle(596, 210, 3, 8);
+
+        public SaleFrame(byte[] rgb, int width, int height)
+        {
+            this.width = width;
+            this.height = height;
+            colors = new byte[width * height];
+            for (var i = 0; i < colors.Length; i++)
+            {
+                var position = 3 * i;
+                var r = rgb[position];
+                var g = rgb[position + 1];
+                var b = rgb[position + 2];
+                if (r < 140 && g < 135 && b < 130) colors[i] |= Ink;
+                if (r > 204 && g > 154 && b < 119 && g - b > 45 && r - b > 88) colors[i] |= Wheat;
+                if (r > 190 && g > 130 && b < 110) colors[i] |= Gold;
+            }
+        }
+
+        public bool IsGoldButton(Transform map, int x, int y)
+        {
+            var hits = 0;
+            for (var dy = -12; dy <= 12; dy += 4)
+            for (var dx = -12; dx <= 12; dx += 4)
+                if (PixelMatches(map.At(x + dx, y + dy), Gold, true)) hits++;
+            return hits >= 13;
+        }
+
+        public double Match(Transform map, Shape shape, int x, int y, out int shiftY,
+            Rectangle before = default, Rectangle after = default)
+        {
+            var best = 0.0;
+            shiftY = 0;
+            var color = shape.IsWheat ? Wheat : Ink;
+            for (var dy = -3; dy <= 3; dy++)
+            for (var dx = -3; dx <= 3; dx++)
+            {
+                var score = .55 * Fraction(map, shape.Foreground, x + dx, y + dy, color, true) +
+                    .45 * Fraction(map, shape.Background, x + dx, y + dy, color, false);
+                if (score <= best || (!before.IsEmpty && InkFraction(map, before, x + dx, y + dy) > .08) ||
+                    (!after.IsEmpty && InkFraction(map, after, x + dx, y + dy) > .19)) continue;
+                if (shape == PriceTen && !HasZeroStrokes(map, x + dx, y + dy)) continue;
+                best = score;
+                shiftY = dy;
+            }
+            return best;
+        }
+
+        private bool HasZeroStrokes(Transform map, int dx, int dy)
+        {
+            var left = InkFraction(map, ZeroLeftStroke, dx, dy);
+            var right = InkFraction(map, ZeroRightStroke, dx, dy);
+            return Math.Min(left, right) <= .125 && left + right <= .55;
+        }
+
+        private double InkFraction(Transform map, Rectangle area, int dx, int dy)
+        {
+            var ink = 0;
+            var samples = 0;
+            for (var y = area.Top; y < area.Bottom; y += 2)
+            for (var x = area.Left; x < area.Right; x += 2)
+            {
+                if (PixelMatches(map.At(x + dx, y + dy), Ink, true)) ink++;
+                samples++;
+            }
+            return (double)ink / samples;
+        }
+
+        private double Fraction(Transform map, short[] samples, int dx, int dy, byte color, bool present)
+        {
+            var hits = 0;
+            for (var i = 0; i < samples.Length; i += 2)
+                if (PixelMatches(map.At(samples[i] + dx, samples[i + 1] + dy), color, present)) hits++;
+            return (2.0 * hits) / samples.Length;
+        }
+
+        private bool PixelMatches(Point point, byte color, bool present) =>
+            point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height &&
+            ((colors[point.Y * width + point.X] & color) != 0) == present;
+    }
+
+    private sealed class Shape
+    {
+        public Shape(bool isWheat, short[] foreground, short[] background)
+        {
+            IsWheat = isWheat;
+            Foreground = foreground;
+            Background = background;
+        }
+        public bool IsWheat { get; }
+        public short[] Foreground { get; }
+        public short[] Background { get; }
+    }
+}

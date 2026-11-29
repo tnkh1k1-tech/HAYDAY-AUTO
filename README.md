@@ -24,3 +24,9 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 
 - Mở quầy tiếng Việt rồi bấm **Quét quầy** để xem số ô nhận diện được thuộc mỗi trạng thái.
 - Bấm **Mở ô trống** để quét ảnh mới và bấm một ô có dấu hiệu **Tạo mặt hàng mới**. Sau đó chọn hàng, số lượng và giá trong game.
+- Bấm **Bán 10 lúa · 10 xu** để mở một ô trống và bán một lô. Có thể dùng nút này khi màn hình đặt giá đã mở. Tool chỉ bấm **Đưa ra bán** sau khi nhận diện được **Lúa mì**, số lượng **10** và giá **10 xu**.
+
+## Mẫu bán hàng
+
+- Mở bản ghi bán hàng đã thử thành công rồi bấm **Lưu mẫu bán**. Mẫu giữ đúng thứ tự các bước, kích thước màn hình và thời gian chờ đã ghi.
+- Đưa game về màn hình ban đầu của mẫu rồi bấm **Chạy mẫu bán**. Mẫu vẫn giữ nguyên khi dùng bản ghi khác để cào lúa.
