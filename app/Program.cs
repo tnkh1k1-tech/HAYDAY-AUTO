@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Xml;
 
 internal static class Program
 {
@@ -44,6 +45,10 @@ internal sealed class TapWindow : Form
     private readonly Label recordingStatus = new Label { Dock = DockStyle.Top, Height = 30,
         Padding = new Padding(10, 4, 10, 0), Visible = false, ForeColor = Color.Firebrick };
     private readonly List<Point> points = new List<Point>();
+    private readonly RecordingStore recordingStore = new RecordingStore(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "HayDay-Adb-Test", "recording.xml"));
+    private bool recordingNeedsSave;
     private Bitmap image;
     private Size pointsSize;
     private Size directSize;
@@ -60,7 +65,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử chạm qua ADB v7";
+        Text = "Hay Day - Kiểm thử chạm qua ADB v8";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -88,10 +93,14 @@ internal sealed class TapWindow : Form
         Controls.Add(top);
 
         Shown += async (sender, args) => {
+            var restored = RestoreRecording();
+            delay.ValueChanged += (source, change) => RecordingChanged();
             toggleRecordingInstalled = ScrcpyWindow.StartRecordingHotKey(Handle);
             if (!toggleRecordingInstalled)
                 hint.Text = "Ctrl + Alt + R đang bận. Dùng nút Bật ghi và Tắt ghi trong cửa sổ tool.";
             await Run(Detect);
+            if (!closing && restored != null)
+                status.Text = restored + " " + status.Text;
         };
         detect.Click += async (sender, args) => await Run(Detect);
         direct.CheckedChanged += async (sender, args) => await ChangeDirectRecording();
@@ -104,18 +113,20 @@ internal sealed class TapWindow : Form
             if (list.SelectedIndex < 0) return;
             points.RemoveAt(list.SelectedIndex);
             RefreshPoints();
+            status.Text = "Đã xóa điểm.";
+            RecordingChanged();
         };
         list.SelectedIndexChanged += (sender, args) => { UpdateButtons(); preview.Invalidate(); };
         devices.SelectedIndexChanged += (sender, args) => {
             direct.Checked = false;
             ReplaceImage(null);
-            ResetPoints();
             if (Device != null) status.Text = "Đã nhận điện thoại " + Device + ". Mở game rồi bấm Bật ghi.";
         };
         preview.MouseClick += (sender, args) => Mark(args);
         preview.Paint += (sender, args) => DrawPreview(args.Graphics);
         preview.Resize += (sender, args) => preview.Invalidate();
         FormClosing += (sender, args) => {
+            SaveRecording();
             closing = true;
             if (toggleRecordingInstalled)
                 ScrcpyWindow.StopHotKey(Handle, ScrcpyWindow.ToggleRecording);
@@ -161,6 +172,7 @@ internal sealed class TapWindow : Form
             if (wasRecording)
             {
                 status.Text = "Đã tắt ghi. Các điểm đã ghi vẫn sẵn sàng để chạy.";
+                SaveRecording();
                 ShowRecordingBadge("ĐÃ DỪNG GHI  ·  " + points.Count + " điểm", status.Text, temporary: true);
             }
             return;
@@ -398,6 +410,7 @@ internal sealed class TapWindow : Form
         RefreshPoints();
         list.SelectedIndex = points.Count - 1;
         status.Text = "Đã thêm điểm " + points.Count + " tại (" + point.X + ", " + point.Y + ").";
+        RecordingChanged();
     }
 
     private void DrawPreview(Graphics graphics)
@@ -440,6 +453,49 @@ internal sealed class TapWindow : Form
         points.Clear();
         pointsSize = Size.Empty;
         RefreshPoints();
+        status.Text = "Đã xóa các điểm trong bản ghi.";
+        RecordingChanged();
+    }
+
+    private string RestoreRecording()
+    {
+        try
+        {
+            var saved = recordingStore.Load();
+            if (saved == null) return null;
+
+            pointsSize = saved.ScreenSize;
+            points.AddRange(saved.Points);
+            delay.Value = Math.Max(delay.Minimum, Math.Min(delay.Maximum, saved.DelayMilliseconds));
+            RefreshPoints();
+            return points.Count == 0 ? null : "Đã nạp lại bản ghi " + points.Count + " điểm.";
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+            error is InvalidDataException || error is XmlException)
+        {
+            return "Không đọc được bản ghi đã lưu. " + error.Message;
+        }
+    }
+
+    private void RecordingChanged()
+    {
+        recordingNeedsSave = true;
+        SaveRecording();
+    }
+
+    private void SaveRecording()
+    {
+        if (!recordingNeedsSave) return;
+        try
+        {
+            recordingStore.Save(pointsSize, (int)delay.Value, points);
+            recordingNeedsSave = false;
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            status.Text = "Chưa tự lưu được bản ghi. " + error.Message;
+            UpdateRecordingBadge(status.Text);
+        }
     }
 
     private void ReplaceImage(Bitmap replacement)

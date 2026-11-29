@@ -3,7 +3,7 @@
     <TargetFramework>net48</TargetFramework>
     <OutputType>WinExe</OutputType>
     <LangVersion>latest</LangVersion>
-    <Version>7.0.0</Version>
+    <Version>8.0.0</Version>
     <AssemblyName>HayDay-Adb-Test</AssemblyName>
     <Deterministic>true</Deterministic>
     <NuGetAudit>false</NuGetAudit>
@@ -11,5 +11,6 @@
   <ItemGroup>
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml.Linq" />
   </ItemGroup>
 </Project>
