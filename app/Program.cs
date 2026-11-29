@@ -87,7 +87,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v21";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v22";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -416,9 +416,9 @@ internal sealed class TapWindow : Form
             : "Chọn điện thoại đang dùng với scrcpy.";
     }
 
-    private static async Task<Bitmap> CaptureBitmap(string serial, CancellationToken token)
+    private static async Task<Bitmap> CaptureBitmap(string serial, CancellationToken token, byte[] captured = null)
     {
-        var bytes = await Adb.Capture(serial, token);
+        var bytes = captured ?? await Adb.Capture(serial, token);
         using (var stream = new MemoryStream(bytes, false))
         using (var decoded = Image.FromStream(stream, false, true))
             return new Bitmap(decoded);
@@ -464,9 +464,9 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token,
-        bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty)
+        bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty, byte[] captured = null)
     {
-        using (var frame = await CaptureBitmap(serial, token))
+        using (var frame = await CaptureBitmap(serial, token, captured))
         {
             var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, searchingFor, token), token);
             if (showPreview && !closing)
@@ -574,6 +574,13 @@ internal sealed class TapWindow : Form
         return Adb.Tap(serial, point.X, point.Y, token);
     }
 
+    private static Task<byte[]> TapAndCaptureScanPoint(string serial, Point center, Size phone, int width,
+        CancellationToken token)
+    {
+        var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
+        return Adb.TapAndCapture(serial, point.X, point.Y, token);
+    }
+
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
         ScreenCoordinates.ToDesktop(point, new Rectangle(Point.Empty, phone), scan);
 
@@ -601,7 +608,7 @@ internal sealed class TapWindow : Form
                     : "Chưa xác nhận có ô trống để bán.";
                 return;
             }
-            await SellShopSlot(serial, slot, start.Size, string.Empty, token);
+            await SellShopSlot(serial, slot, start.Size, string.Empty, token, captureAfter: false);
         }
 
         if (!closing) status.Text = "Đã bấm Đưa ra bán 10 lúa với giá 10 xu. Anh xem ô vừa đăng trong quầy.";
@@ -620,11 +627,12 @@ internal sealed class TapWindow : Form
             var view = start.Shop;
             if (start.Panel != null)
             {
-                await PublishWheat(serial, (start.Panel, start.Size), Progress(), token);
+                var captured = await PublishWheat(serial, (start.Panel, start.Size), Progress(), token, captureAfter: true);
                 for (var attempt = 0; attempt < WheatSaleBatch.TransitionChecks; attempt++)
                 {
-                    await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
-                    view = await ScanShop(serial, null, token);
+                    if (attempt > 0) await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
+                    view = await ScanShop(serial, null, token, captured: captured);
+                    captured = null;
                     if (view.PhoneSize != start.Size)
                         throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
                     if (view.Slots.Any(slot => slot.State != ShopSlotState.Empty)) break;
@@ -733,25 +741,29 @@ internal sealed class TapWindow : Form
         return null;
     }
 
-    private async Task SellShopSlot(string serial, ShopSlot slot, Size size, string prefix, CancellationToken token)
+    private async Task<ShopSnapshot> SellShopSlot(string serial, ShopSlot slot, Size size, string prefix,
+        CancellationToken token, bool captureAfter = true)
     {
         status.Text = prefix + "Đang mở ô trống tiếp theo…";
-        await TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
-        var screen = await WaitForSalePanel(serial, size, token);
-        await PublishWheat(serial, screen, prefix, token);
+        var opened = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
+        var screen = await WaitForSalePanel(serial, size, token, opened);
+        var captured = await PublishWheat(serial, screen, prefix, token, captureAfter);
+        if (!captureAfter) return null;
         if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
+        return await ScanShop(serial, slot, token, captured: captured);
     }
 
-    private async Task PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
-        CancellationToken token)
+    private async Task<byte[]> PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
+        CancellationToken token, bool captureAfter = false)
     {
         if (!screen.Panel.WheatSelected)
         {
             if (!screen.Panel.WheatItem.HasValue)
                 throw new InvalidOperationException("Chưa nhận diện được Lúa mì trong các ô nguyên liệu đang hiển thị.");
             status.Text = prefix + "Đang chọn Lúa mì…";
-            await TapSaleControl(serial, screen.Panel.WheatItem.Value, screen.Size, token);
-            screen = await WaitForSalePanel(serial, screen.Size, token, requireWheat: true);
+            var selected = await TapAndCaptureScanPoint(serial, screen.Panel.WheatItem.Value, screen.Size,
+                WheatSaleDetector.ScanWidth, token);
+            screen = await WaitForSalePanel(serial, screen.Size, token, selected, requireWheat: true);
         }
         RequireWheat(screen.Panel);
 
@@ -781,7 +793,10 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Chưa xác nhận được Lúa mì, số lượng 10 và giá 10 xu cùng lúc.");
 
         status.Text = prefix + "Đang bấm Đưa ra bán…";
+        if (captureAfter)
+            return await TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
         await TapSaleControl(serial, screen.Panel.Publish, screen.Size, token);
+        return null;
     }
 
     private static void RequireWheat(WheatSalePanel panel)
@@ -823,18 +838,22 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
-        CancellationToken token, bool requireWheat = false, bool afterAdjustment = false)
+        CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false)
     {
         var checks = afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
         {
-            if (afterAdjustment)
-                await Task.Delay(attempt == 0 ? 125 : 200, token);
-            else
-                await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
-
-            using (var frame = await CaptureBitmap(serial, token))
+            if (captured == null)
             {
+                if (afterAdjustment)
+                    await Task.Delay(attempt == 0 ? 125 : 200, token);
+                else
+                    await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
+            }
+
+            using (var frame = await CaptureBitmap(serial, token, captured))
+            {
+                captured = null;
                 if (frame.Size != expectedSize)
                     throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
                 var screen = await InspectSalePanel(frame, token);

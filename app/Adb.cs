@@ -27,6 +27,10 @@ internal static class Adb
     public static Task<byte[]> Capture(string device, CancellationToken token) =>
         Run(Target(device) + " exec-out screencap -p", token);
 
+    public static Task<byte[]> TapAndCapture(string device, int x, int y, CancellationToken token) =>
+        Run(Target(device) + string.Format(CultureInfo.InvariantCulture,
+            " shell -n -T \"input tap {0} {1} && sleep 0.04 && screencap -p\"", x, y), token);
+
     public static async Task Tap(string device, int x, int y, CancellationToken token)
     {
         var command = string.Format(CultureInfo.InvariantCulture, " shell input tap {0} {1}", x, y);

@@ -31,7 +31,7 @@ internal static class WheatSaleBatch
         Task.Delay(attempt == 0 ? 40 : attempt == 1 ? 85 : 200, token);
 
     public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
-        Func<ShopSlot, Size, CancellationToken, Task> sell,
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue) =>
         ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed);
@@ -40,10 +40,13 @@ internal static class WheatSaleBatch
         Func<ShopSlot, Size, CancellationToken, Task> collect,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null) =>
-        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
+        ProcessView(scan, async (slot, size, ct) => {
+            await collect(slot, size, ct);
+            return null;
+        }, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
 
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
-        Func<ShopSlot, Size, CancellationToken, Task> act,
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> act,
         Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token, ShopSnapshot initial,
         Func<ShopSlot, bool> eligible, Action<ShopSlot> onListed, int maxConfirmed)
     {
@@ -68,8 +71,8 @@ internal static class WheatSaleBatch
                 return snapshot;
             }
 
-            await act(slot, screenSize, token);
-            snapshot = await ConfirmAction(scan, slot, screenSize, token);
+            var afterAction = await act(slot, screenSize, token);
+            snapshot = await ConfirmAction(scan, slot, screenSize, token, afterAction);
             confirmed.Add(slot);
             onListed?.Invoke(slot);
             reportConfirmed(confirmed.Count);
@@ -83,12 +86,19 @@ internal static class WheatSaleBatch
 
     private static async Task<ShopSnapshot> ConfirmAction(
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
-        ShopSlot target, Size screenSize, CancellationToken token)
+        ShopSlot target, Size screenSize, CancellationToken token, ShopSnapshot afterAction)
     {
         for (var attempt = 0; attempt < TransitionChecks; attempt++)
         {
-            await WaitBeforeTransitionCheck(attempt, token);
-            var snapshot = await ScanSameScreen(scan, target, screenSize, token);
+            token.ThrowIfCancellationRequested();
+            var snapshot = afterAction;
+            afterAction = null;
+            if (snapshot == null)
+            {
+                await WaitBeforeTransitionCheck(attempt, token);
+                snapshot = await scan(target, token);
+            }
+            RequireSameScreen(snapshot, screenSize);
 
             var sameSlot = snapshot.Slots.FirstOrDefault(slot => ShopSlotDetector.IsSameSlot(target, slot));
             if (sameSlot != null)
@@ -109,8 +119,13 @@ internal static class WheatSaleBatch
         ShopSlot anchor, Size screenSize, CancellationToken token)
     {
         var snapshot = await scan(anchor, token);
+        RequireSameScreen(snapshot, screenSize);
+        return snapshot;
+    }
+
+    private static void RequireSameScreen(ShopSnapshot snapshot, Size screenSize)
+    {
         if (snapshot.PhoneSize != screenSize)
             throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
-        return snapshot;
     }
 }
