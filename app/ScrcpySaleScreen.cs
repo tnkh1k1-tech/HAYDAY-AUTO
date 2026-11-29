@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
 
 internal sealed class ScrcpySaleScreen
@@ -61,10 +60,6 @@ internal sealed class ScrcpySaleScreen
         catch (ExternalException) { return null; }
         catch (ArgumentException) { return null; }
     }
-
-    public bool TryClick(Point phonePoint, Size expectedSize, CancellationToken token) =>
-        expectedSize == PhoneSize && new Rectangle(Point.Empty, PhoneSize).Contains(phonePoint) && StillVisible() &&
-        MouseDragReplay.TryClick(window, ScreenCoordinates.ToDesktop(phonePoint, imageBounds, PhoneSize), token);
 
     private bool StillVisible()
     {

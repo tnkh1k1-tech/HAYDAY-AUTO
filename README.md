@@ -26,7 +26,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 - Bấm **Mở ô trống** để quét ảnh mới và bấm một ô có dấu hiệu **Tạo mặt hàng mới**. Sau đó chọn hàng, số lượng và giá trong game.
 - Chọn **Số lượt** từ 1 đến 10 rồi bấm **Bán 10 lúa · 10 xu**. Với ô **Đã bán**, tool thu tiền rồi đăng lúa ngay vào ô vừa trống. Với ô trống sẵn, tool đăng lúa trực tiếp. Mỗi lô đăng thành công tính một lượt. Khi còn thiếu lượt, tool kéo ngang tìm thêm ô. Nếu màn hình đặt giá đang mở, tool xử lý lô đó trước. Tool chỉ bấm **Đưa ra bán** sau khi xác nhận **Lúa mì**, số lượng **10** và giá **10 xu**.
 - Mở quầy rồi bấm **Bán đến khi đầy**. Tool thu tiền và đăng bán ngay trong khung đang thấy, sau đó duyệt những cột còn lại. Cú bấm tự động chỉ nằm trong hai hàng ô của quầy. Dòng trạng thái hiển thị số ô đã thu tiền và số lô đã đăng. Bấm **Dừng** để kết thúc lượt.
-- Khi bán với một điện thoại và một cửa sổ scrcpy, tool có thể tạm thu nhỏ cửa sổ điều khiển nếu hai cửa sổ chồng lên nhau. Với cửa sổ scrcpy đã đối chiếu, tool có thể bấm chuột trực tiếp khi thu tiền, mở ô, chọn lúa và đăng bán. Nếu ảnh không khớp hoặc cửa sổ bị che, tool chuyển sang ADB. Bấm **Ctrl + Alt + R** để dừng lượt bán. Tool mở lại cửa sổ điều khiển sau khi chạy và hiển thị thời gian cùng số lần bấm, xác nhận qua scrcpy.
+- Tool gửi thao tác thu tiền, mở ô, chọn lúa và đăng bán qua ADB. Khi bán với một điện thoại và một cửa sổ scrcpy, tool có thể tạm thu nhỏ cửa sổ điều khiển nếu hai cửa sổ chồng lên nhau để đọc ảnh scrcpy. Nếu ảnh chưa xác nhận được thao tác hoặc cửa sổ bị che, tool chụp lại qua ADB. Bấm **Ctrl + Alt + R** để dừng lượt bán. Tool mở lại cửa sổ điều khiển sau khi chạy và hiển thị thời gian cùng số lần xác nhận qua scrcpy nếu đã dùng.
 
 ## Mẫu bán hàng
 

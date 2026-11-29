@@ -74,7 +74,6 @@ internal sealed class TapWindow : Form
     private bool selling;
     private IntPtr saleWindowCandidate;
     private int fastSaleChecks;
-    private int fastSaleClicks;
     private Size recordingSize;
     private Size directSize;
     private IntPtr directWindow;
@@ -94,7 +93,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v27";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v28";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -634,16 +633,10 @@ internal sealed class TapWindow : Form
         CancellationToken token)
     {
         var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
-        if (saleScreen != null)
-        {
-            if (saleScreen.TryClick(point, phone, token))
-            {
-                fastSaleClicks++;
-                return null;
-            }
-            saleScreen = null;
-        }
-        return await saleCapture.Tap(serial, point.X, point.Y, token);
+        if (saleScreen == null) return await saleCapture.Tap(serial, point.X, point.Y, token);
+
+        await Adb.Tap(serial, point.X, point.Y, token);
+        return null;
     }
 
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
@@ -653,7 +646,6 @@ internal sealed class TapWindow : Form
     {
         selling = true;
         fastSaleChecks = 0;
-        fastSaleClicks = 0;
         var windowState = WindowState;
         var minimizedForSale = false;
         var elapsed = Stopwatch.StartNew();
@@ -677,8 +669,8 @@ internal sealed class TapWindow : Form
             if (!closing)
             {
                 status.Text = status.Text.TrimEnd() + " " + elapsed.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây.";
-                if (fastSaleClicks > 0 || fastSaleChecks > 0)
-                    status.Text += " Scrcpy bấm " + fastSaleClicks + " lần, xác nhận " + fastSaleChecks + " lần.";
+                if (fastSaleChecks > 0)
+                    status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
                 else
                     status.Text += " Dùng ảnh ADB.";
             }
