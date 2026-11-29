@@ -98,6 +98,78 @@ internal static class Adb
         catch (InvalidOperationException) { }
         catch (Win32Exception) { }
     }
+
+    internal sealed class TapSession : IDisposable
+    {
+        private readonly Process process;
+
+        private TapSession(Process process) => this.process = process;
+
+        public static async Task<TapSession> TryOpen(string device, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var process = new Process { StartInfo = new ProcessStartInfo {
+                FileName = "adb.exe", Arguments = Target(device) + " shell -T", UseShellExecute = false,
+                CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+            } };
+            var session = new TapSession(process);
+            var ready = false;
+            try
+            {
+                process.Start();
+                process.StandardInput.NewLine = "\n";
+                process.BeginErrorReadLine();
+                ready = await session.Exchange("printf 'ready\\n'", 1500, token).ConfigureAwait(false) == "ready";
+                return ready ? session : null;
+            }
+            catch (Exception error) when (error is IOException || error is InvalidOperationException || error is Win32Exception)
+            {
+                token.ThrowIfCancellationRequested();
+                return null;
+            }
+            finally
+            {
+                if (!ready) session.Dispose();
+            }
+        }
+
+        public async Task Tap(int x, int y, CancellationToken token)
+        {
+            var command = string.Format(CultureInfo.InvariantCulture,
+                "if input tap {0} {1} >/dev/null 2>&1; then printf 'ok\\n'; else printf 'failed\\n'; fi", x, y);
+            try
+            {
+                if (await Exchange(command, 4000, token).ConfigureAwait(false) == "ok") return;
+            }
+            catch (IOException)
+            {
+                token.ThrowIfCancellationRequested();
+            }
+
+            throw new InvalidOperationException("Phiên ADB chưa xác nhận được cú bấm. Anh xem trạng thái trong scrcpy trước khi chạy lại.");
+        }
+
+        private async Task<string> Exchange(string command, int timeout, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            using (var wait = CancellationTokenSource.CreateLinkedTokenSource(token))
+            using (wait.Token.Register(() => TryKill(process)))
+            {
+                wait.CancelAfter(timeout);
+                await process.StandardInput.WriteLineAsync(command).ConfigureAwait(false);
+                await process.StandardInput.FlushAsync().ConfigureAwait(false);
+                var reply = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return wait.IsCancellationRequested ? null : reply;
+            }
+        }
+
+        public void Dispose()
+        {
+            TryKill(process);
+            process.Dispose();
+        }
+    }
 }
 
 internal sealed class AdbSaleCapture

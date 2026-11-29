@@ -78,6 +78,8 @@ internal sealed class TapWindow : Form
     private ShopSlot[] shopPreviewSlots;
     private (WheatSalePanel Panel, Size Size) lastSalePanel;
     private AdbSaleCapture saleCapture = new AdbSaleCapture();
+    private Adb.TapSession saleTapSession;
+    private bool triedSaleTapSession;
     private ScrcpySaleScreen saleScreen;
     private bool selling;
     private IntPtr saleWindowCandidate;
@@ -104,7 +106,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v36";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v37";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -676,7 +678,13 @@ internal sealed class TapWindow : Form
         var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
         if (saleScreen == null) return await saleCapture.Tap(serial, point.X, point.Y, token);
 
-        await Adb.Tap(serial, point.X, point.Y, token);
+        if (!triedSaleTapSession)
+        {
+            triedSaleTapSession = true;
+            saleTapSession = await Adb.TapSession.TryOpen(serial, token);
+        }
+        if (saleTapSession != null) await saleTapSession.Tap(point.X, point.Y, token);
+        else await Adb.Tap(serial, point.X, point.Y, token);
         return null;
     }
 
@@ -686,6 +694,7 @@ internal sealed class TapWindow : Form
     private async Task RunSale(Func<CancellationToken, Task> action, CancellationToken token)
     {
         selling = true;
+        triedSaleTapSession = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
         shortenSaleProbe = false;
@@ -720,6 +729,8 @@ internal sealed class TapWindow : Form
         }
         finally
         {
+            saleTapSession?.Dispose();
+            saleTapSession = null;
             saleScreen = null;
             saleWindowCandidate = IntPtr.Zero;
             selling = false;
