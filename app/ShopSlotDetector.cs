@@ -26,14 +26,15 @@ internal static partial class ShopSlotDetector
 {
     public const int ScanWidth = 480;
 
-    public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token)
+    public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token, ShopSlot previousSlot = null)
     {
         var empty = FindMatches(EmptyLabel, rgb, width, height, Array.Empty<ShopSlot>(), token);
         var wheat = FindMatches(WheatIcon, rgb, width, height, Array.Empty<ShopSlot>(), token)
-            .Where(item => !empty.Any(slot => Overlaps(slot, item))).ToArray();
+            .Where(item => !empty.Any(slot => IsSameSlot(slot, item))).ToArray();
         var initial = empty.Concat(wheat).ToArray();
-        var sold = FindMatches(SoldLabel, rgb, width, height, initial, token)
-            .Where(item => !initial.Any(slot => Overlaps(slot, item)));
+        var anchors = previousSlot == null ? initial : initial.Concat(new[] { previousSlot }).ToArray();
+        var sold = FindMatches(SoldLabel, rgb, width, height, anchors, token)
+            .Where(item => !initial.Any(slot => IsSameSlot(slot, item)));
         return initial.Concat(sold).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
     }
 
@@ -76,7 +77,7 @@ internal static partial class ShopSlotDetector
 
         var distinct = new List<ShopSlot>();
         foreach (var item in matches.OrderByDescending(item => item.Score))
-            if (!distinct.Any(prior => Overlaps(prior, item))) distinct.Add(item);
+            if (!distinct.Any(prior => IsSameSlot(prior, item))) distinct.Add(item);
         return distinct.ToArray();
     }
 
@@ -118,7 +119,7 @@ internal static partial class ShopSlotDetector
         return hits;
     }
 
-    private static bool Overlaps(ShopSlot a, ShopSlot b)
+    public static bool IsSameSlot(ShopSlot a, ShopSlot b)
     {
         var scale = Math.Max(a.Scale, b.Scale);
         return Math.Abs(a.Center.X - b.Center.X) < 70 * scale && Math.Abs(a.Center.Y - b.Center.Y) < 76 * scale;
