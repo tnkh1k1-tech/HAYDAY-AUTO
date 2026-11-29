@@ -83,7 +83,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v16";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v17";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1020, 650);
         MinimumSize = new Size(730, 475);
@@ -453,11 +453,11 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token,
-        bool showPreview = false)
+        bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty)
     {
         using (var frame = await CaptureBitmap(serial, token))
         {
-            var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, token), token);
+            var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, searchingFor, token), token);
             if (showPreview && !closing)
             {
                 ReplaceImage(new Bitmap(frame));
@@ -468,7 +468,8 @@ internal sealed class TapWindow : Form
         }
     }
 
-    private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview, CancellationToken token)
+    private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview,
+        ShopSlotState searchingFor, CancellationToken token)
     {
         var pixels = ReadBgra(frame, token);
         const int width = ShopSlotDetector.ScanWidth;
@@ -477,9 +478,11 @@ internal sealed class TapWindow : Form
         var slots = ShopSlotDetector.Find(normalPixels,
             normal.Width, normal.Height, token, previousSlot);
 
-        var confirmable = previousSlot == null || slots.Any(slot => slot.State != ShopSlotState.Empty &&
-            ShopSlotDetector.IsSameSlot(previousSlot, slot));
-        if (!showPreview && confirmable && slots.Count(slot => slot.State == ShopSlotState.Empty) >= 2)
+        var collecting = searchingFor == ShopSlotState.Sold;
+        var confirmable = previousSlot == null || slots.Any(slot => ShopSlotDetector.IsSameSlot(previousSlot, slot) &&
+            (collecting ? slot.State == ShopSlotState.Empty : slot.State != ShopSlotState.Empty));
+        var found = slots.Count(slot => slot.State == searchingFor);
+        if (!showPreview && confirmable && found >= (collecting ? 1 : 2))
             return new ShopSnapshot(frame.Size, slots, normal, normalPixels);
 
         const int detailWidth = ShopSlotDetector.DetailedScanWidth;
@@ -527,18 +530,13 @@ internal sealed class TapWindow : Form
                 graphics.DrawImage(frame, new Rectangle(0, 0, width, height));
             }
 
+            var bgra = ReadBgra(scaled, token);
             var rgb = new byte[width * height * 3];
-            var offset = 0;
-            for (var y = 0; y < height; y++)
+            for (int input = 0, output = 0; input < bgra.Length; input += 4, output += 3)
             {
-                token.ThrowIfCancellationRequested();
-                for (var x = 0; x < width; x++)
-                {
-                    var color = scaled.GetPixel(x, y);
-                    rgb[offset++] = color.R;
-                    rgb[offset++] = color.G;
-                    rgb[offset++] = color.B;
-                }
+                rgb[output] = bgra[input + 2];
+                rgb[output + 1] = bgra[input + 1];
+                rgb[output + 2] = bgra[input];
             }
             return rgb;
         }
@@ -571,41 +569,58 @@ internal sealed class TapWindow : Form
     private async Task FillShop(CancellationToken token)
     {
         var serial = Device;
+        var collected = 0;
         var confirmed = 0;
-        status.Text = "Đang tìm ô trống trong quầy…";
+        string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + confirmed + " lô. ";
+        Task<ShopSnapshot> Move(ShopSnapshot snapshot, bool revealRight, CancellationToken ct) =>
+            MoveShop(serial, snapshot, revealRight, Progress(), ct);
+
+        status.Text = "Đang tìm ô đã bán trong quầy…";
         try
         {
             await ShopSweep.Run(
-                ct => ScanShop(serial, null, ct),
-                (snapshot, revealRight, ct) => MoveShop(serial, snapshot, revealRight, confirmed, ct),
+                ct => ScanShop(serial, null, ct, searchingFor: ShopSlotState.Sold),
+                Move,
+                ct => {
+                    var priorCount = collected;
+                    return WheatSaleBatch.Collect(
+                        (previous, stepToken) => ScanShop(serial, previous, stepToken, searchingFor: ShopSlotState.Sold),
+                        (slot, size, stepToken) => {
+                            status.Text = Progress() + "Đang thu tiền ở ô đã bán…";
+                            return TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, stepToken);
+                        },
+                        count => collected = priorCount + count,
+                        ct);
+                },
+                token);
+
+            await ShopSweep.RunBackwards(
+                Move,
                 ct => {
                     var priorCount = confirmed;
                     return WheatSaleBatch.Run(
                         (previous, stepToken) => ScanShop(serial, previous, stepToken),
-                        (slot, size, stepToken) => SellShopSlot(serial, slot, size, confirmed, stepToken),
+                        (slot, size, stepToken) => SellShopSlot(serial, slot, size, Progress(), stepToken),
                         count => confirmed = priorCount + count,
                         ct);
                 },
                 token);
-            if (!closing)
-                status.Text = confirmed == 0
-                    ? "Đã quét quầy. Chưa thấy ô trống để bán."
-                    : "Đã quét đến mép quầy và xác nhận đăng " + confirmed + " lô.";
+            if (!closing) status.Text = Progress() + "Đã hoàn tất lượt quét quầy.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            if (!closing) status.Text = "Đã dừng. Đã xác nhận đăng " + confirmed + " lô.";
+            if (!closing) status.Text = "Đã dừng. " + Progress();
         }
         catch (Exception error)
         {
-            if (!closing) status.Text = "Đã xác nhận đăng " + confirmed + " lô. " + error.Message;
+            if (!closing) status.Text = Progress() + error.Message;
         }
     }
 
-    private async Task<ShopSnapshot> MoveShop(string serial, ShopSnapshot before, bool revealRight, int confirmed,
+    private async Task<ShopSnapshot> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
         CancellationToken token)
     {
-        status.Text = "Đã đăng " + confirmed + " lô. " + (revealRight ? "Đang tìm thêm cột bên phải…" : "Đang về đầu quầy…");
+        status.Text = progress + (revealRight ? "Đang tìm thêm cột bên phải…" : "Đang tìm thêm cột bên trái…");
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (!ShopSweep.TryGetSwipe(before, revealRight, attempt > 0, out var start, out var end, out var area))
@@ -628,9 +643,8 @@ internal sealed class TapWindow : Form
         return null;
     }
 
-    private async Task SellShopSlot(string serial, ShopSlot slot, Size size, int confirmed, CancellationToken token)
+    private async Task SellShopSlot(string serial, ShopSlot slot, Size size, string prefix, CancellationToken token)
     {
-        var prefix = "Đã đăng " + confirmed + " lô. ";
         status.Text = prefix + "Đang mở ô trống tiếp theo…";
         await TapScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
         var screen = await WaitForSalePanel(serial, token);
@@ -708,7 +722,7 @@ internal sealed class TapWindow : Form
     {
         for (var i = 0; i < 4; i++)
         {
-            await Task.Delay(200, token);
+            await Task.Delay(i == 0 ? 125 : 200, token);
             var screen = await ScanSalePanel(serial, token);
             if (screen.Panel != null && (!requireWheat || screen.Panel.WheatSelected)) return screen;
         }

@@ -23,9 +23,19 @@ internal sealed class ShopSnapshot
 
 internal static class WheatSaleBatch
 {
-    public static async Task Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
+    public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> sell,
-        Action<int> reportConfirmed, CancellationToken token)
+        Action<int> reportConfirmed, CancellationToken token) =>
+        ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token);
+
+    public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
+        Func<ShopSlot, Size, CancellationToken, Task> collect,
+        Action<int> reportConfirmed, CancellationToken token) =>
+        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token);
+
+    private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
+        Func<ShopSlot, Size, CancellationToken, Task> act,
+        Action<int> reportConfirmed, ShopSlotState targetState, CancellationToken token)
     {
         var snapshot = await scan(null, token);
         var confirmed = new List<ShopSlot>();
@@ -33,45 +43,52 @@ internal static class WheatSaleBatch
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var slot = FindRemaining(snapshot, confirmed);
+            var slot = FindRemaining(snapshot, confirmed, targetState);
             for (var attempt = 0; attempt < 2 && slot == null; attempt++)
             {
-                await Task.Delay(300, token);
+                await Task.Delay(200, token);
                 snapshot = await ScanSameScreen(scan, confirmed.LastOrDefault(), screenSize, token);
-                slot = FindRemaining(snapshot, confirmed);
+                slot = FindRemaining(snapshot, confirmed, targetState);
             }
             if (slot == null)
             {
-                if (snapshot.Slots.Any(item => item.State == ShopSlotState.Empty))
-                    throw new InvalidOperationException("Một ô đã xử lý vừa trống trở lại. Anh kiểm tra quầy trước khi chạy tiếp.");
-                return;
+                if (snapshot.Slots.Any(item => item.State == targetState))
+                    throw new InvalidOperationException("Một ô vừa xử lý xuất hiện lại. Anh kiểm tra quầy trước khi chạy tiếp.");
+                return snapshot;
             }
 
-            await sell(slot, screenSize, token);
-            snapshot = await ConfirmSale(scan, slot, screenSize, token);
+            await act(slot, screenSize, token);
+            snapshot = await ConfirmAction(scan, slot, screenSize, token);
             confirmed.Add(slot);
             reportConfirmed(confirmed.Count);
         }
     }
 
-    private static ShopSlot FindRemaining(ShopSnapshot snapshot, List<ShopSlot> confirmed) =>
-        snapshot.Slots.FirstOrDefault(item => item.State == ShopSlotState.Empty &&
+    private static ShopSlot FindRemaining(ShopSnapshot snapshot, List<ShopSlot> confirmed, ShopSlotState targetState) =>
+        snapshot.Slots.FirstOrDefault(item => item.State == targetState &&
             !confirmed.Any(previous => ShopSlotDetector.IsSameSlot(previous, item)));
 
-    private static async Task<ShopSnapshot> ConfirmSale(
+    private static async Task<ShopSnapshot> ConfirmAction(
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         ShopSlot target, Size screenSize, CancellationToken token)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            await Task.Delay(250, token);
+            await Task.Delay(attempt == 0 ? 125 : 200, token);
             var snapshot = await ScanSameScreen(scan, target, screenSize, token);
 
             var sameSlot = snapshot.Slots.FirstOrDefault(slot => ShopSlotDetector.IsSameSlot(target, slot));
-            if (sameSlot != null && (sameSlot.State == ShopSlotState.Wheat || sameSlot.State == ShopSlotState.Sold))
-                return snapshot;
+            if (sameSlot != null)
+            {
+                var confirmed = target.State == ShopSlotState.Sold
+                    ? sameSlot.State == ShopSlotState.Empty
+                    : sameSlot.State == ShopSlotState.Wheat || sameSlot.State == ShopSlotState.Sold;
+                if (confirmed) return snapshot;
+            }
         }
-        throw new InvalidOperationException("Chưa xác nhận được lô vừa đăng. Anh kiểm tra quầy trước khi tiếp tục.");
+        throw new InvalidOperationException(target.State == ShopSlotState.Sold
+            ? "Chưa xác nhận ô vừa thu tiền đã trống. Anh kiểm tra quầy trước khi tiếp tục."
+            : "Chưa xác nhận được lô vừa đăng. Anh kiểm tra quầy trước khi tiếp tục.");
     }
 
     private static async Task<ShopSnapshot> ScanSameScreen(

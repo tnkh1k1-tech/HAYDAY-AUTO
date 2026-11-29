@@ -8,7 +8,7 @@ internal static class ShopSweep
 {
     public static async Task Run(Func<CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
-        Func<CancellationToken, Task> fillView, CancellationToken token)
+        Func<CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token)
     {
         var current = await scan(token);
         while (true)
@@ -18,12 +18,21 @@ internal static class ShopSweep
             if (previous == null) break;
             current = previous;
         }
+        await ProcessViews(move, fillView, revealRight: true, token);
+    }
+
+    public static Task RunBackwards(Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
+        Func<CancellationToken, Task<ShopSnapshot>> fillView, CancellationToken token) =>
+        ProcessViews(move, fillView, revealRight: false, token);
+
+    private static async Task ProcessViews(Func<ShopSnapshot, bool, CancellationToken, Task<ShopSnapshot>> move,
+        Func<CancellationToken, Task<ShopSnapshot>> fillView, bool revealRight, CancellationToken token)
+    {
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            await fillView(token);
-            current = await scan(token);
-            var next = await move(current, true, token);
+            var current = await fillView(token);
+            var next = await move(current, revealRight, token);
             if (next == null) return;
         }
     }

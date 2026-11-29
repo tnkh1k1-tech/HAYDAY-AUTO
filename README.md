@@ -25,7 +25,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 - Mở quầy tiếng Việt rồi bấm **Quét quầy** để xem số ô nhận diện được thuộc mỗi trạng thái. Kết quả hiển thị ảnh ADB và khoanh xanh những ô trống nhận diện được.
 - Bấm **Mở ô trống** để quét ảnh mới và bấm một ô có dấu hiệu **Tạo mặt hàng mới**. Sau đó chọn hàng, số lượng và giá trong game.
 - Bấm **Bán 10 lúa · 10 xu** để mở một ô trống và bán một lô. Có thể dùng nút này khi màn hình đặt giá đã mở. Tool chỉ bấm **Đưa ra bán** sau khi nhận diện được **Lúa mì**, số lượng **10** và giá **10 xu**.
-- Mở quầy rồi bấm **Bán đến khi đầy** để đăng lần lượt vào các ô trống. Tool kéo về đầu quầy rồi đi ngang qua các cột, giữ các khung quét chồng lên nhau. Tool kiểm tra từng ô vừa đăng trước khi mở ô kế tiếp. Bấm **Dừng** để kết thúc lượt.
+- Mở quầy rồi bấm **Bán đến khi đầy**. Tool kéo về đầu quầy, thu tiền ở các ô **Đã bán**, sau đó đi ngược lại để bán lúa vào các ô trống. Dòng trạng thái hiển thị số ô đã thu tiền và số lô đã đăng. Bấm **Dừng** để kết thúc lượt.
 
 ## Mẫu bán hàng
 
