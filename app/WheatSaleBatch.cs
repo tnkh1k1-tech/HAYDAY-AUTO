@@ -25,6 +25,11 @@ internal sealed class ShopSnapshot
 
 internal static class WheatSaleBatch
 {
+    public const int TransitionChecks = 5;
+
+    public static Task WaitBeforeTransitionCheck(int attempt, CancellationToken token) =>
+        Task.Delay(attempt == 0 ? 40 : attempt == 1 ? 85 : 200, token);
+
     public static Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
@@ -80,9 +85,9 @@ internal static class WheatSaleBatch
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         ShopSlot target, Size screenSize, CancellationToken token)
     {
-        for (var attempt = 0; attempt < 4; attempt++)
+        for (var attempt = 0; attempt < TransitionChecks; attempt++)
         {
-            await Task.Delay(attempt == 0 ? 125 : 200, token);
+            await WaitBeforeTransitionCheck(attempt, token);
             var snapshot = await ScanSameScreen(scan, target, screenSize, token);
 
             var sameSlot = snapshot.Slots.FirstOrDefault(slot => ShopSlotDetector.IsSameSlot(target, slot));
