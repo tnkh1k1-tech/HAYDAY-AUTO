@@ -33,6 +33,8 @@ internal static partial class ShopSlotDetector
             .Where(item => !empty.Any(slot => IsSameSlot(slot, item))).ToArray();
         var initial = empty.Concat(wheat).ToArray();
         var anchors = previousSlot == null ? initial : initial.Concat(new[] { previousSlot }).ToArray();
+        if (anchors.Length == 0)
+            anchors = FindSoldGrid(rgb, width, height, token);
         var sold = FindMatches(SoldLabel, rgb, width, height, anchors, token)
             .Where(item => !initial.Any(slot => IsSameSlot(slot, item)));
         var known = initial.Concat(sold).ToArray();
@@ -41,11 +43,30 @@ internal static partial class ShopSlotDetector
         return known.Concat(additionalEmpty).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
     }
 
-    private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
-        ShopSlot[] anchors, CancellationToken token)
+    private static ShopSlot[] FindSoldGrid(byte[] rgb, int width, int height, CancellationToken token)
     {
-        var requireGrid = shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact;
+        var signs = FindMatches(SoldLabel, rgb, width, height, Array.Empty<ShopSlot>(), token,
+            independentSoldSearch: true);
+        return signs.Where(sign => signs.Any(other => IsAdjacentSoldSign(sign, other, true)) &&
+            signs.Any(other => IsAdjacentSoldSign(sign, other, false))).ToArray();
+    }
+
+    private static bool IsAdjacentSoldSign(ShopSlot a, ShopSlot b, bool inSameRow)
+    {
+        if (!SimilarScale(a, b.Scale)) return false;
+        var x = Math.Abs(a.Center.X - b.Center.X);
+        var y = Math.Abs(a.Center.Y - b.Center.Y);
+        return inSameRow
+            ? Math.Abs(x - 162 * a.Scale) <= 17 * a.Scale && y <= 15 * a.Scale
+            : x <= 17 * a.Scale && Math.Abs(y - 177 * a.Scale) <= 17 * a.Scale;
+    }
+
+    private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
+        ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false)
+    {
+        var requireGrid = !independentSoldSearch && (shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact);
         if (requireGrid && anchors.Length == 0) return Array.Empty<ShopSlot>();
+        var minimumScore = independentSoldSearch ? .85 : shape.MinimumScore;
 
         var masks = CreateMasks(rgb, shape, width * height);
         var matches = new List<ShopSlot>();
@@ -58,7 +79,7 @@ internal static partial class ShopSlotDetector
                 continue;
             var primary = Offsets(shape.Primary, width, w, h);
             var secondary = Offsets(shape.Secondary, width, w, h);
-            var minimum = (int)Math.Ceiling((shape.MinimumScore - .4) * primary.Length / .6 - .00001);
+            var minimum = (int)Math.Ceiling((minimumScore - .4) * primary.Length / .6 - .00001);
             var primaryWeight = .6 / primary.Length;
             var secondaryWeight = .4 / secondary.Length;
 
@@ -69,7 +90,7 @@ internal static partial class ShopSlotDetector
                 var hits = CountMatches(masks.Item1, primary, pixel, minimum);
                 if (hits < minimum) continue;
                 var score = hits * primaryWeight + CountMatches(masks.Item2, secondary, pixel, 0) * secondaryWeight;
-                if (score < shape.MinimumScore) continue;
+                if (score < minimumScore) continue;
 
                 var center = new Point((int)Math.Round(x + w / 2 + scale * shape.CenterX),
                     (int)Math.Round(y + h / 2 + scale * shape.CenterY));

@@ -16,7 +16,7 @@ internal static partial class ShopSlotDetector
             71, 178, 146, 76, 5, 162, 118, 196, 42, 246, 33, 42, 99, 42, 137, 246, 165, 26,
             222, 26, 212, 128, 146, 128, 42, 178, 203, 230, 184, 60, 118, 76, 250, 110, 90, 144
         });
-    private static readonly Signature EmptyLabelCompact = new Signature(ShopSlotState.Empty, 108, 59, 0, 0, 0.81,
+    private static readonly Signature EmptyLabelCompact = new Signature(ShopSlotState.Empty, 108, 59, 0, 0, 0.75,
         new ColorRange(90, 55, 0, 170, 143, 92),
         new ColorRange(177, 146, 20, 255, 255, 115),
         new byte[] {
