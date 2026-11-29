@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -48,15 +49,57 @@ internal static class ScrcpyWindow
                 return false;
         }
 
-        if (!GetClientRect(window, out var rect))
-            return false;
-        var origin = new NativePoint();
-        if (!ClientToScreen(window, ref origin))
+        if (!TryClientBounds(window, out var bounds))
             return false;
 
-        clientSize = new Size(rect.Right - rect.Left, rect.Bottom - rect.Top);
-        clientPoint = new Point(cursor.X - origin.X, cursor.Y - origin.Y);
-        return new Rectangle(Point.Empty, clientSize).Contains(clientPoint);
+        clientSize = bounds.Size;
+        clientPoint = new Point(cursor.X - bounds.X, cursor.Y - bounds.Y);
+        return bounds.Contains(desktopPoint);
+    }
+
+    public static bool TryClientBounds(IntPtr window, out Rectangle bounds)
+    {
+        bounds = Rectangle.Empty;
+        var origin = new NativePoint();
+        if (!GetClientRect(window, out var rect) || !ClientToScreen(window, ref origin))
+            return false;
+        bounds = new Rectangle(origin.X, origin.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        return bounds.Width > 0 && bounds.Height > 0;
+    }
+
+    public static IntPtr FocusForReplay(IntPtr recordedWindow)
+    {
+        var window = GetForegroundWindow();
+        if (IsScrcpy(window)) return window;
+        window = IsScrcpy(recordedWindow) && IsWindowVisible(recordedWindow) ? recordedWindow : FindWindowForReplay();
+        if (IsIconic(window)) ShowWindow(window, 9);
+        if (GetForegroundWindow() != window && !SetForegroundWindow(window))
+            throw new InvalidOperationException("Windows chưa đưa được scrcpy ra trước để chạy bước kéo.");
+        return window;
+    }
+
+    private static IntPtr FindWindowForReplay()
+    {
+        var candidates = new List<IntPtr>();
+        foreach (var process in Process.GetProcessesByName("scrcpy"))
+        {
+            using (process)
+            {
+                var window = process.MainWindowHandle;
+                if (window != IntPtr.Zero && IsWindowVisible(window))
+                    candidates.Add(window);
+            }
+        }
+        if (candidates.Count != 1)
+            throw new InvalidOperationException("Hãy mở một cửa sổ scrcpy để phát lại thao tác kéo.");
+        return candidates[0];
+    }
+
+    public static bool CanSendMouse(IntPtr window, Rectangle client, Point target)
+    {
+        var point = new NativePoint { X = target.X, Y = target.Y };
+        return GetForegroundWindow() == window && TryClientBounds(window, out var current) &&
+            current == client && client.Contains(target) && GetAncestor(WindowFromPoint(point), RootWindow) == window;
     }
 
     private static bool IsScrcpy(IntPtr window)
@@ -89,6 +132,10 @@ internal static class ScrcpyWindow
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);

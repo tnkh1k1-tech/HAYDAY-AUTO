@@ -7,16 +7,16 @@ using System.Xml.Linq;
 
 internal sealed class SavedRecording
 {
-    public SavedRecording(Size screenSize, int delayMilliseconds, Point[] points)
+    public SavedRecording(Size screenSize, int delayMilliseconds, RecordedStep[] steps)
     {
         ScreenSize = screenSize;
         DelayMilliseconds = delayMilliseconds;
-        Points = points;
+        Steps = steps;
     }
 
     public Size ScreenSize { get; }
     public int DelayMilliseconds { get; }
-    public Point[] Points { get; }
+    public RecordedStep[] Steps { get; }
 }
 
 internal sealed class RecordingStore
@@ -39,31 +39,32 @@ internal sealed class RecordingStore
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
 
-        if (root == null || root.Name != "recording" || (string)root.Attribute("version") != "1")
+        var version = (string)root?.Attribute("version");
+        if (root == null || root.Name != "recording" || (version != "1" && version != "2"))
             throw new InvalidDataException("Định dạng bản ghi không hợp lệ.");
 
         var screen = new Size(ReadNumber(root, "width"), ReadNumber(root, "height"));
         var delay = ReadNumber(root, "delay");
-        var points = root.Elements("point")
-            .Select(point => new Point(ReadNumber(point, "x"), ReadNumber(point, "y")))
-            .ToArray();
+        var steps = root.Elements().Select(element => ReadStep(element, version)).ToArray();
 
         var bounds = new Rectangle(Point.Empty, screen);
-        if (points.Any(point => !bounds.Contains(point)))
+        if (steps.SelectMany(step => step.Path).Any(point => !bounds.Contains(point)))
             throw new InvalidDataException("Bản ghi có tọa độ ngoài kích thước màn hình.");
 
-        return new SavedRecording(screen, delay, points);
+        return new SavedRecording(screen, delay, steps);
     }
 
-    public void Save(Size screenSize, int delayMilliseconds, IReadOnlyCollection<Point> points)
+    public void Save(Size screenSize, int delayMilliseconds, IReadOnlyCollection<RecordedStep> steps)
     {
-        if (points.Count == 0) screenSize = Size.Empty;
+        if (steps.Count == 0) screenSize = Size.Empty;
         var root = new XElement("recording",
-            new XAttribute("version", 1),
+            new XAttribute("version", steps.Any(step => step.IsDrag) ? 2 : 1),
             new XAttribute("width", screenSize.Width),
             new XAttribute("height", screenSize.Height),
             new XAttribute("delay", delayMilliseconds),
-            points.Select(point => new XElement("point", new XAttribute("x", point.X), new XAttribute("y", point.Y))));
+            steps.Select(step => step.IsDrag
+                ? new XElement("drag", new XAttribute("duration", step.DurationMilliseconds), step.Path.Select(WritePoint))
+                : WritePoint(step.Start)));
 
         var directory = Path.GetDirectoryName(path);
         Directory.CreateDirectory(directory);
@@ -85,6 +86,29 @@ internal sealed class RecordingStore
             if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
+
+    private static RecordedStep ReadStep(XElement element, string version)
+    {
+        if (element.Name == "point") return new RecordedStep(new[] { ReadPoint(element) });
+        if (version == "2" && element.Name == "drag")
+        {
+            var path = element.Elements().Select(ReadPoint).ToArray();
+            var duration = ReadNumber(element, "duration");
+            if (path.Length > 1 && duration > 0)
+                return new RecordedStep(path, duration);
+        }
+        throw new InvalidDataException("Bản ghi có bước thao tác không hợp lệ.");
+    }
+
+    private static Point ReadPoint(XElement element)
+    {
+        if (element.Name != "point")
+            throw new InvalidDataException("Bản ghi có tọa độ không hợp lệ.");
+        return new Point(ReadNumber(element, "x"), ReadNumber(element, "y"));
+    }
+
+    private static XElement WritePoint(Point point) =>
+        new XElement("point", new XAttribute("x", point.X), new XAttribute("y", point.Y));
 
     private static int ReadNumber(XElement element, string name)
     {

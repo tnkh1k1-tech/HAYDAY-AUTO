@@ -7,8 +7,11 @@ internal sealed class MouseClickCapture : IDisposable
 {
     public const int RawInputMessage = 0x00FF;
     private const int LowLevelMouse = 14;
+    private const int MouseMove = 0x0200;
     private const int LeftButtonDown = 0x0201;
+    private const int LeftButtonUp = 0x0202;
     private const int RightButtonDown = 0x0204;
+    private const int RightButtonUp = 0x0205;
     private const int PrimaryMouseButton = 0x01;
     private const int SecondaryMouseButton = 0x02;
     private const uint ReadInput = 0x10000003;
@@ -16,14 +19,17 @@ internal sealed class MouseClickCapture : IDisposable
     private const uint RemoveDevice = 0x00000001;
     private const uint MouseType = 0;
     private const int RawLeftDown = 0x0001;
+    private const int RawLeftUp = 0x0002;
     private const int RawRightDown = 0x0004;
+    private const int RawRightUp = 0x0008;
     private static readonly uint DeviceSize = (uint)Marshal.SizeOf<RawDevice>();
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf<RawHeader>();
     private static readonly uint PacketSize = (uint)Marshal.SizeOf<RawPacket>();
     private readonly Control dispatcher;
-    private readonly Action<Point> onClick;
+    private readonly Action<RecordedStep> onGesture;
     private readonly HookProc callback;
     private readonly MouseButtonState state = new MouseButtonState();
+    private readonly MouseStroke stroke = new MouseStroke(SystemInformation.DragSize);
     private readonly Timer poll;
     private readonly int button;
     private readonly bool swapped;
@@ -32,10 +38,10 @@ internal sealed class MouseClickCapture : IDisposable
     private IntPtr hook;
     private bool disposed;
 
-    public MouseClickCapture(Control dispatcher, Action<Point> onClick)
+    public MouseClickCapture(Control dispatcher, Action<RecordedStep> onGesture)
     {
         this.dispatcher = dispatcher;
-        this.onClick = onClick;
+        this.onGesture = onGesture;
         swapped = SystemInformation.MouseButtonsSwapped;
         button = swapped ? SecondaryMouseButton : PrimaryMouseButton;
         wasDown = IsButtonDown();
@@ -55,19 +61,28 @@ internal sealed class MouseClickCapture : IDisposable
         var input = new RawPacket();
         var size = PacketSize;
         if (GetRawInputData(handle, ReadInput, ref input, ref size, HeaderSize) != PacketSize ||
-            input.Header.Type != MouseType ||
-            (input.Mouse.ButtonFlags & (swapped ? RawRightDown : RawLeftDown)) == 0)
+            input.Header.Type != MouseType)
             return;
 
-        QueuePoint(Cursor.Position, GetMessageTime(), MouseInputSource.Raw);
+        var flags = input.Mouse.ButtonFlags;
+        if ((flags & (swapped ? RawRightDown : RawLeftDown)) != 0)
+            Begin(Cursor.Position, GetMessageTime(), MouseInputSource.Raw);
+        if ((flags & (swapped ? RawRightUp : RawLeftUp)) != 0)
+            End(Cursor.Position, GetMessageTime());
     }
 
     private IntPtr HandleMouse(int code, IntPtr message, IntPtr data)
     {
-        if (code >= 0 && message.ToInt32() == (swapped ? RightButtonDown : LeftButtonDown))
+        var kind = message.ToInt32();
+        var down = kind == (swapped ? RightButtonDown : LeftButtonDown);
+        var up = kind == (swapped ? RightButtonUp : LeftButtonUp);
+        if (code >= 0 && (down || up || (kind == MouseMove && stroke.IsDown)))
         {
             var input = Marshal.PtrToStructure<MouseInput>(data);
-            QueuePoint(new Point(input.X, input.Y), input.Time, MouseInputSource.Hook);
+            var position = new Point(input.X, input.Y);
+            if (down) Begin(position, input.Time, MouseInputSource.Hook);
+            else if (up) End(position, input.Time);
+            else stroke.Move(position, input.Time);
         }
         return CallNextHookEx(IntPtr.Zero, code, message, data);
     }
@@ -77,18 +92,33 @@ internal sealed class MouseClickCapture : IDisposable
     private void PollMouse()
     {
         var down = IsButtonDown();
-        if (down && !wasDown)
-            QueuePoint(Cursor.Position, Environment.TickCount, MouseInputSource.Poll);
+        if (down)
+        {
+            if (!wasDown) Begin(Cursor.Position, Environment.TickCount, MouseInputSource.Poll);
+            stroke.Move(Cursor.Position, Environment.TickCount);
+        }
+        else if (wasDown)
+        {
+            End(Cursor.Position, Environment.TickCount);
+        }
         wasDown = down;
     }
 
-    private void QueuePoint(Point point, int time, MouseInputSource source)
+    private void Begin(Point point, int time, MouseInputSource source)
     {
-        if (disposed || !dispatcher.IsHandleCreated || !state.TryAccept(point, time, source))
+        if (!disposed && state.TryAccept(point, time, source))
+            stroke.Begin(point, time);
+    }
+
+    private void End(Point point, int time)
+    {
+        if (disposed || !dispatcher.IsHandleCreated)
             return;
+        var gesture = stroke.End(point, time);
+        if (gesture == null) return;
         // Leave window lookup and coordinate conversion to the regular UI message loop.
         dispatcher.BeginInvoke(new Action(() => {
-            if (!disposed) onClick(point);
+            if (!disposed) onGesture(gesture);
         }));
     }
 

@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+
+internal enum ShopSlotState { Empty, Wheat, Sold }
+
+internal sealed class ShopSlot
+{
+    public ShopSlot(ShopSlotState state, Point center, double scale, double score)
+    {
+        State = state;
+        Center = center;
+        Scale = scale;
+        Score = score;
+    }
+
+    public ShopSlotState State { get; }
+    public Point Center { get; }
+    public double Scale { get; }
+    public double Score { get; }
+}
+
+internal static partial class ShopSlotDetector
+{
+    public const int ScanWidth = 480;
+
+    public static ShopSlot[] Find(byte[] rgb, int width, int height, CancellationToken token)
+    {
+        var empty = FindMatches(EmptyLabel, rgb, width, height, Array.Empty<ShopSlot>(), token);
+        var wheat = FindMatches(WheatIcon, rgb, width, height, Array.Empty<ShopSlot>(), token)
+            .Where(item => !empty.Any(slot => Overlaps(slot, item))).ToArray();
+        var initial = empty.Concat(wheat).ToArray();
+        var sold = FindMatches(SoldLabel, rgb, width, height, initial, token)
+            .Where(item => !initial.Any(slot => Overlaps(slot, item)));
+        return initial.Concat(sold).OrderBy(item => item.Center.Y).ThenBy(item => item.Center.X).ToArray();
+    }
+
+    private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
+        ShopSlot[] anchors, CancellationToken token)
+    {
+        if (shape.State == ShopSlotState.Sold && anchors.Length == 0) return Array.Empty<ShopSlot>();
+
+        var masks = CreateMasks(rgb, shape, width * height);
+        var matches = new List<ShopSlot>();
+        for (var w = 20; w <= 76 && w <= width; w++)
+        {
+            token.ThrowIfCancellationRequested();
+            var h = (int)Math.Round((double)w * shape.Height / shape.Width);
+            var scale = (double)w / shape.Width;
+            if (shape.State == ShopSlotState.Sold && !anchors.Any(anchor => SimilarScale(anchor, scale)))
+                continue;
+            var primary = Offsets(shape.Primary, width, w, h);
+            var secondary = Offsets(shape.Secondary, width, w, h);
+            var minimum = (int)Math.Ceiling((shape.MinimumScore - .4) * primary.Length / .6 - .00001);
+            var primaryWeight = .6 / primary.Length;
+            var secondaryWeight = .4 / secondary.Length;
+
+            for (var y = 0; y <= height - h; y++)
+            for (var x = 0; x <= width - w; x++)
+            {
+                var pixel = y * width + x;
+                var hits = CountMatches(masks.Item1, primary, pixel, minimum);
+                if (hits < minimum) continue;
+                var score = hits * primaryWeight + CountMatches(masks.Item2, secondary, pixel, 0) * secondaryWeight;
+                if (score < shape.MinimumScore) continue;
+
+                var center = new Point((int)Math.Round(x + w / 2 + scale * shape.CenterX),
+                    (int)Math.Round(y + h / 2 + scale * shape.CenterY));
+                if (shape.State == ShopSlotState.Sold &&
+                    !anchors.Any(anchor => IsNearbySlotInGrid(anchor, center, scale))) continue;
+                matches.Add(new ShopSlot(shape.State, center, scale, score));
+            }
+        }
+
+        var distinct = new List<ShopSlot>();
+        foreach (var item in matches.OrderByDescending(item => item.Score))
+            if (!distinct.Any(prior => Overlaps(prior, item))) distinct.Add(item);
+        return distinct.ToArray();
+    }
+
+    private static Tuple<byte[], byte[]> CreateMasks(byte[] rgb, Signature shape, int size)
+    {
+        var first = new byte[size];
+        var second = new byte[size];
+        for (var index = 0; index < size; index++)
+        {
+            var pixel = 3 * index;
+            var r = rgb[pixel];
+            var g = rgb[pixel + 1];
+            var b = rgb[pixel + 2];
+            if (shape.PrimaryColor.Contains(r, g, b) &&
+                (shape.State != ShopSlotState.Sold || r - b < 53)) first[index] = 1;
+            if (shape.SecondaryColor.Contains(r, g, b)) second[index] = 1;
+        }
+        return Tuple.Create(first, second);
+    }
+
+    private static int[] Offsets(byte[] samples, int stride, int width, int height)
+    {
+        var result = new int[samples.Length / 2];
+        for (var i = 0; i < result.Length; i++)
+            result[i] = (int)Math.Round(samples[2 * i] * (width - 1) / 255.0) +
+                (int)Math.Round(samples[2 * i + 1] * (height - 1) / 255.0) * stride;
+        return result;
+    }
+
+    private static int CountMatches(byte[] mask, int[] offsets, int pixel, int minimum)
+    {
+        var hits = 0;
+        var remainingMisses = offsets.Length - minimum;
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            if (mask[pixel + offsets[i]] == 1) hits++;
+            else if (--remainingMisses < 0) return -1;
+        }
+        return hits;
+    }
+
+    private static bool Overlaps(ShopSlot a, ShopSlot b)
+    {
+        var scale = Math.Max(a.Scale, b.Scale);
+        return Math.Abs(a.Center.X - b.Center.X) < 70 * scale && Math.Abs(a.Center.Y - b.Center.Y) < 76 * scale;
+    }
+
+    private static bool SimilarScale(ShopSlot anchor, double scale) =>
+        Math.Abs(anchor.Scale - scale) < anchor.Scale * .19;
+
+    private static bool IsNearbySlotInGrid(ShopSlot anchor, Point center, double scale) =>
+        SimilarScale(anchor, scale) &&
+        NearGrid(center.X - anchor.Center.X, 162 * anchor.Scale, 18 * anchor.Scale + 2) &&
+        NearGrid(center.Y - anchor.Center.Y, 177 * anchor.Scale, 20 * anchor.Scale + 2);
+
+    private static bool NearGrid(double offset, double pitch, double tolerance) =>
+        Math.Abs(offset - Math.Round(offset / pitch) * pitch) < tolerance;
+
+    private sealed class Signature
+    {
+        public Signature(ShopSlotState state, int width, int height, int centerX, int centerY, double minimumScore,
+            ColorRange primaryColor, ColorRange secondaryColor, byte[] primary, byte[] secondary)
+        {
+            State = state;
+            Width = width;
+            Height = height;
+            CenterX = centerX;
+            CenterY = centerY;
+            MinimumScore = minimumScore;
+            PrimaryColor = primaryColor;
+            SecondaryColor = secondaryColor;
+            Primary = primary;
+            Secondary = secondary;
+        }
+
+        public ShopSlotState State { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public int CenterX { get; }
+        public int CenterY { get; }
+        public double MinimumScore { get; }
+        public ColorRange PrimaryColor { get; }
+        public ColorRange SecondaryColor { get; }
+        public byte[] Primary { get; }
+        public byte[] Secondary { get; }
+    }
+
+    private readonly struct ColorRange
+    {
+        private readonly int lowR, lowG, lowB, highR, highG, highB;
+
+        public ColorRange(int lowR, int lowG, int lowB, int highR, int highG, int highB)
+        {
+            this.lowR = lowR;
+            this.lowG = lowG;
+            this.lowB = lowB;
+            this.highR = highR;
+            this.highG = highG;
+            this.highB = highB;
+        }
+
+        public bool Contains(byte r, byte g, byte b) =>
+            r >= lowR && r <= highR && g >= lowG && g <= highG && b >= lowB && b <= highB;
+    }
+}

@@ -27,4 +27,8 @@ internal static class ScreenCoordinates
         return new Point((int)((long)(cursor.X - imageBounds.X) * image.Width / imageBounds.Width),
                          (int)((long)(cursor.Y - imageBounds.Y) * image.Height / imageBounds.Height));
     }
+
+    public static Point ToDesktop(Point point, Rectangle imageBounds, Size image) =>
+        new Point(imageBounds.Left + (int)((2L * point.X + 1) * imageBounds.Width / (2L * image.Width)),
+                  imageBounds.Top + (int)((2L * point.Y + 1) * imageBounds.Height / (2L * image.Height)));
 }
