@@ -37,13 +37,10 @@ internal static class WheatSaleBatch
         ProcessView(scan, sell, reportConfirmed, ShopSlotState.Empty, token, initial, eligible, onListed, maxConfirmed);
 
     public static Task<ShopSnapshot> Collect(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
-        Func<ShopSlot, Size, CancellationToken, Task> collect,
+        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> collect,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null) =>
-        ProcessView(scan, async (slot, size, ct) => {
-            await collect(slot, size, ct);
-            return null;
-        }, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
+        ProcessView(scan, collect, reportConfirmed, ShopSlotState.Sold, token, initial, eligible, null, int.MaxValue);
 
     private static async Task<ShopSnapshot> ProcessView(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> act,
