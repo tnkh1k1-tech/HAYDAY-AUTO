@@ -123,8 +123,8 @@ internal static class FarmPlantingVision
             for (var x = search.Left; x < search.Right; x++)
             {
                 var i = (y * width + x) * 3;
-                soil[i / 3] = IsTilledColor(frame.Pixels, i);
-                if (!soil[i / 3] || !IsTilledColor(frame.Pixels, i + width * 3)) continue;
+                soil[i / 3] = FarmVision.IsTilledColor(frame.Pixels, i);
+                if (!soil[i / 3] || !FarmVision.IsTilledColor(frame.Pixels, i + width * 3)) continue;
                 var contrast = Math.Abs(frame.Pixels[i] - frame.Pixels[i + width * 3]);
                 ridges[i / 3] = contrast >= 12 && contrast <= 39;
             }
@@ -514,14 +514,6 @@ internal static class FarmPlantingVision
         var b = pixels[i + 2];
         return r >= 85 && r <= 228 && g >= 39 && r - g >= 26 && g - b >= 10 && r - b >= 42 && g <= r * .8 &&
             !FarmVision.IsGold(pixels, i);
-    }
-
-    private static bool IsTilledColor(byte[] pixels, int i)
-    {
-        var r = pixels[i];
-        var g = pixels[i + 1];
-        var b = pixels[i + 2];
-        return r >= 113 && r <= 210 && g >= 45 && g <= 106 && b <= 67 && g - b >= 11 && g <= r * .59;
     }
 
     private static int RingScore(FarmFrame frame, int x, int y, int radius)

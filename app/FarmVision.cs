@@ -19,16 +19,16 @@ internal sealed class FarmFrame
 
 internal sealed class FarmHarvestPlan
 {
-    public FarmHarvestPlan(Rectangle[] areas, Point start, Point[] sweep)
+    public FarmHarvestPlan(Rectangle[] areas, Point start, (int Y, int Left, int Right)[] rows)
     {
         Areas = areas;
         Start = start;
-        Sweep = sweep;
+        Rows = rows;
     }
 
     public Rectangle[] Areas { get; }
     public Point Start { get; }
-    public Point[] Sweep { get; }
+    public (int Y, int Left, int Right)[] Rows { get; }
 }
 
 internal static class FarmVision
@@ -40,18 +40,15 @@ internal static class FarmVision
     {
         var width = frame.Size.Width;
         var height = frame.Size.Height;
-        // The outer bands contain game buttons and can move the view during a drag.
-        var area = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 97 / 100, height * 83 / 100);
-        var main = Rectangle.FromLTRB(area.Left, area.Top, width * 90 / 100, height * 88 / 100);
-        var bottomStrip = Rectangle.FromLTRB(width * 22 / 100, main.Bottom, width * 69 / 100, height * 95 / 100);
-        var scan = Rectangle.Union(area, Rectangle.Union(main, bottomStrip));
+        var bands = HarvestBands(frame.Size);
+        var scan = bands.Aggregate(Rectangle.Union);
         var mask = new bool[width * height];
-        for (var y = scan.Top; y < scan.Bottom; y++)
+        foreach (var band in bands)
+        for (var y = band.Top; y < band.Bottom; y++)
         {
             token.ThrowIfCancellationRequested();
-            for (var x = scan.Left; x < scan.Right; x++)
-                mask[y * width + x] = (area.Contains(x, y) || main.Contains(x, y) || bottomStrip.Contains(x, y)) &&
-                    IsGold(frame.Pixels, 3 * (y * width + x));
+            for (var x = band.Left; x < band.Right; x++)
+                mask[y * width + x] = IsGold(frame.Pixels, 3 * (y * width + x));
         }
 
         var queue = new int[mask.Length];
@@ -88,11 +85,12 @@ internal static class FarmVision
                 count >= box.Width * box.Height * .45;
             var plausibleShape = count >= 650 || (box.Width < width / 4 && box.Height < height / 3 &&
                 box.Width <= box.Height * 2.9 && box.Height <= box.Width * 2.3);
-            var compact = box.Left > area.Left && box.Top > area.Top &&
-                count >= 40 && box.Width >= 8 && box.Height >= 7 && plausibleShape && count >= box.Width * box.Height * .50 &&
-                HasFieldSurroundings(frame, box) && IsDenseWheat(frame, queue, count);
+            var compact = count >= 40 && box.Width >= 8 && box.Height >= 7 &&
+                plausibleShape && count >= box.Width * box.Height * .50 &&
+                HasFieldSurroundings(frame, box, out var tilled) &&
+                (tilled || (box.Left > scan.Left && box.Top > scan.Top)) && IsDenseWheat(frame, queue, count, tilled);
             if (!broad && !compact) continue;
-            var sweep = PlanSweep(frame, box, queue, count, bottomStrip, broad);
+            var sweep = PlanSweep(frame, box, queue, count, broad);
             if (sweep == null) continue;
             largestSweep = sweep;
             largestCount = count;
@@ -100,8 +98,7 @@ internal static class FarmVision
         return largestSweep;
     }
 
-    private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count,
-        Rectangle bottomStrip, bool broad)
+    private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count, bool broad)
     {
         var width = frame.Size.Width;
         var rows = new (int Left, int Right, int Count)[box.Height];
@@ -133,20 +130,55 @@ internal static class FarmVision
             .OrderBy(x => Math.Abs(x - center)).Select(x => (int?)x).FirstOrDefault();
         if (!startX.HasValue) return null;
         var start = new Point(startX.Value, middle.Y);
+        return new FarmHarvestPlan(new[] { box }, start, rowsToSweep.ToArray());
+    }
+
+    public static Point[] BuildHarvestSweep(FarmHarvestPlan plan, Size size, Point offset)
+    {
+        var bands = HarvestBands(size);
         var path = new List<Point>();
-        for (var i = 0; i < rowsToSweep.Count; i++)
+        var selected = FarmViewAlignment.Move(plan.Start, offset);
+        if (bands.Any(band => band.Contains(selected))) path.Add(selected);
+        var reverse = false;
+        foreach (var row in plan.Rows)
         {
-            var row = rowsToSweep[i];
-            if (path.Count > 0 && path.Last().Y < bottomStrip.Top && row.Y >= bottomStrip.Top)
+            var y = row.Y + offset.Y;
+            var band = bands.FirstOrDefault(bounds => y >= bounds.Top && y < bounds.Bottom);
+            if (band.IsEmpty) continue;
+            var left = Math.Max(band.Left, row.Left + offset.X);
+            var right = Math.Min(band.Right - 1, row.Right + offset.X);
+            if (left > right) continue;
+            if (path.Count > 0)
             {
-                var from = path.Last();
-                path.Add(new Point(Math.Max(bottomStrip.Left, Math.Min(bottomStrip.Right - 1, from.X)), from.Y));
+                var last = path[path.Count - 1];
+                var nextX = reverse ? right : left;
+                var lastBand = bands.First(bounds => last.Y >= bounds.Top && last.Y < bounds.Bottom);
+                if (lastBand != band)
+                {
+                    var jointLeft = Math.Max(lastBand.Left, band.Left);
+                    var jointRight = Math.Min(lastBand.Right, band.Right) - 1;
+                    var inside = Math.Max(jointLeft, Math.Min(jointRight, nextX));
+                    path.Add(new Point(inside, last.Y));
+                    path.Add(new Point(inside, y));
+                }
             }
-            path.Add(new Point(i % 2 == 0 ? row.Left : row.Right, row.Y));
-            path.Add(new Point(i % 2 == 0 ? row.Right : row.Left, row.Y));
+            path.Add(new Point(reverse ? right : left, y));
+            path.Add(new Point(reverse ? left : right, y));
+            reverse = !reverse;
         }
-        if (!broad) path.Insert(0, start);
-        return new FarmHarvestPlan(new[] { box }, start, path.ToArray());
+        return path.ToArray();
+    }
+
+    private static Rectangle[] HarvestBands(Size size)
+    {
+        var width = size.Width;
+        var height = size.Height;
+        // Keep the sweep away from game controls, including when the field has shifted.
+        return new[] {
+            Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 97 / 100, height * 83 / 100),
+            Rectangle.FromLTRB(width * 11 / 100, height * 83 / 100, width * 90 / 100, height * 88 / 100),
+            Rectangle.FromLTRB(width * 22 / 100, height * 88 / 100, width * 69 / 100, height * 95 / 100)
+        };
     }
 
     public static Point[] InterpolateSweep(Point tool, Point[] corners)
@@ -251,12 +283,14 @@ internal static class FarmVision
         return (double)error / reference.Length;
     }
 
-    private static bool HasFieldSurroundings(FarmFrame frame, Rectangle crop)
+    private static bool HasFieldSurroundings(FarmFrame frame, Rectangle crop, out bool tilled)
     {
         var fringe = crop;
         fringe.Inflate(4, 4);
         fringe.Intersect(frame.Bounds);
-        var terrain = 0;
+        var green = 0;
+        var dirt = 0;
+        var furrows = 0;
         var total = 0;
         for (var y = fringe.Top; y < fringe.Bottom; y++)
         for (var x = fringe.Left; x < fringe.Right; x++)
@@ -267,27 +301,45 @@ internal static class FarmVision
             var r = frame.Pixels[index];
             var g = frame.Pixels[index + 1];
             var b = frame.Pixels[index + 2];
-            if (g >= 65 && g - b >= 24 && g >= r * .86 && !IsGold(frame.Pixels, index)) terrain++;
+            if (g >= 65 && g - b >= 24 && g >= r * .86 && !IsGold(frame.Pixels, index)) green++;
+            if (!IsTilledColor(frame.Pixels, index)) continue;
+            dirt++;
+            var below = index + frame.Size.Width * 3;
+            if (y + 1 >= frame.Size.Height || !IsTilledColor(frame.Pixels, below)) continue;
+            var contrast = Math.Abs(r - frame.Pixels[below]);
+            if (contrast >= 12 && contrast <= 39) furrows++;
         }
-        return terrain * 100 >= total * 15;
+        tilled = dirt * 100 >= total * 25 && furrows * 100 >= total * 10;
+        return tilled || green * 100 >= total * 15;
     }
 
-    private static bool IsDenseWheat(FarmFrame frame, int[] component, int count)
+    private static bool IsDenseWheat(FarmFrame frame, int[] component, int count, bool tilled)
     {
         var width = frame.Size.Width;
+        // Cloud highlights soften the yellow. Require visible furrows before accepting that colour.
+        var maxBlue = tilled && count >= 120 ? 105 : 72;
+        var minimumBright = maxBlue == 72 ? 78 : 70;
         var bright = 0;
         var dense = 0;
         for (var i = 0; i < count; i++)
         {
             var index = component[i];
-            if (frame.Pixels[index * 3 + 2] <= 72) bright++;
+            if (frame.Pixels[index * 3 + 2] <= maxBlue) bright++;
             var surrounded = true;
             for (var dy = -1; dy <= 1 && surrounded; dy++)
             for (var dx = -1; dx <= 1 && surrounded; dx++)
                 surrounded = IsGold(frame.Pixels, (index + dy * width + dx) * 3);
             if (surrounded) dense++;
         }
-        return bright * 100 >= count * 78 && dense * 100 >= count * 56;
+        return bright * 100 >= count * minimumBright && dense * 100 >= count * 56;
+    }
+
+    internal static bool IsTilledColor(byte[] pixels, int i)
+    {
+        var r = pixels[i];
+        var g = pixels[i + 1];
+        var b = pixels[i + 2];
+        return r >= 113 && r <= 210 && g >= 45 && g <= 106 && b <= 67 && g - b >= 11 && g <= r * .59;
     }
 
     private static int CountGold(FarmFrame frame, Rectangle area)

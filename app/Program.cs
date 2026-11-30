@@ -137,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v82";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v83";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -874,7 +874,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V82 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V83 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1899,8 +1899,29 @@ internal sealed class TapWindow : Form
         var harvested = new List<Rectangle>();
         var cameraOffset = Point.Empty;
         var plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
-        for (var pass = 0; plan != null && pass < 6; pass++)
+        for (var pass = 0; ; pass++)
         {
+            if (plan == null && harvested.Count > 0)
+            {
+                status.Text = "Bot đang quét lại ruộng sau lượt cào…";
+                var harvestedAreas = harvested.ToArray();
+                var (settled, tracked) = await WaitForFarmToSettle(serial, start.PhoneSize, current, cameraOffset,
+                    harvestedAreas, token, waitBeforePlanting: false);
+                var restoredView = await RestoreFarmView(serial, start.PhoneSize, start.Frame, settled,
+                    harvestedAreas, tracked, token);
+                if (!restoredView.Offset.HasValue)
+                    throw new InvalidOperationException("Bot chưa tìm lại được mốc ruộng để kiểm tra lúa chín còn sót.");
+
+                current = restoredView.Frame;
+                cameraOffset = restoredView.Offset.Value;
+                plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
+                if (plan == null && !FarmViewAlignment.IsAtAnchor(cameraOffset))
+                    throw new InvalidOperationException("Bot chưa đưa được các mép ruộng vào khung để kiểm tra lúa còn sót.");
+            }
+            if (plan == null) break;
+            if (pass >= 12)
+                throw new InvalidOperationException("Bot vẫn thấy lúa chín sau các lượt cào bù, nên chưa chuyển sang gieo.");
+
             var fields = plan.Areas;
             var toTap = ScanPointToPhone(plan.Start, start.PhoneSize, current.Size);
             status.Text = pass == 0 ? "Bot đang tìm lưỡi liềm ở cụm lúa chín…" : "Bot đang cào bù lúa chín còn sót…";
@@ -1942,8 +1963,7 @@ internal sealed class TapWindow : Form
                     ? "Camera hoặc lưỡi liềm còn dịch chuyển. Bot chưa bắt đầu kéo cào."
                     : "Bot chưa nhận diện được lưỡi liềm ở ô vừa chọn trong khung ruộng.");
 
-            var corners = plan.Sweep.Select(point => FarmViewAlignment.Move(point, pickerOffset))
-                .Where(Rectangle.Inflate(current.Bounds, -4, -4).Contains).ToArray();
+            var corners = FarmVision.BuildHarvestSweep(plan, current.Size, pickerOffset);
             if (corners.Length == 0)
                 throw new InvalidOperationException("Cụm lúa còn sót đã dịch ra khỏi khung khi mở lưỡi liềm.");
             var path = FarmVision.InterpolateSweep(tool.Value, corners);
@@ -1974,9 +1994,6 @@ internal sealed class TapWindow : Form
             if (!verified) throw new InvalidOperationException("Bot chưa xác nhận được cụm lúa đã cào, nên chưa chuyển sang gieo.");
             plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
         }
-        if (plan != null)
-            throw new InvalidOperationException("Bot vẫn thấy lúa chín sau các lượt cào bù, nên chưa chuyển sang gieo.");
-
         if (harvested.Count == 0 && await Task.Run(() => FarmPlantingVision.PlanBareField(current, token), token) == null)
         {
             status.Text = "Bot chưa thấy cụm lúa chín đủ rõ trong khung ruộng.";
