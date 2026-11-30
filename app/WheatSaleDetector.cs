@@ -22,6 +22,8 @@ internal sealed class WheatSalePanel
     public bool HasReadableQuantity => QuantityTen || CanIncreaseQuantity;
     public bool CanPublishTenWheat => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity;
     public bool CanPublish => CanPublishTenWheat && PriceOne;
+    public bool CanContinueAfterSelectingWheat => WheatSelected &&
+        ((!QuantityTen && CanIncreaseQuantity) || (CanPublishTenWheat && (PriceOne || CanLowerPrice || CanDecreasePrice)));
 }
 
 internal sealed class WheatSalePanelReadCache
@@ -73,10 +75,11 @@ internal static partial class WheatSaleDetector
         WheatSalePanel previous = null, bool knownLayoutOnly = false)
     {
         token.ThrowIfCancellationRequested();
-        var hasKnownCloseButton = previous != null && HasCloseButton(rgb, width, height, previous.Layout);
+        var bounds = new Rectangle(0, 0, width, height);
+        var hasKnownCloseButton = previous != null && HasCloseButton(rgb, bounds, previous.Layout);
         if (knownLayoutOnly && !hasKnownCloseButton) return null;
 
-        var frame = new SaleFrame(rgb, width, height);
+        var frame = new SaleFrame(rgb, bounds);
         if (hasKnownCloseButton && frame.HasPublishButton(previous.Layout) &&
             frame.Match(previous.Layout, Publish, 0, 0, out _, minimumScore: .89) > .89)
             return ReadPanel(frame, previous.Layout);
@@ -102,10 +105,28 @@ internal static partial class WheatSaleDetector
         return best.HasValue ? ReadPanel(frame, best.Value) : null;
     }
 
-    private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout)
+    public static Rectangle SelectedPanelBounds(Transform layout, Size size)
+    {
+        var topLeft = layout.At(488, 37);
+        var bottomRight = layout.At(708, 468);
+        var region = Rectangle.FromLTRB(topLeft.X - 2, topLeft.Y - 2, bottomRight.X + 3, bottomRight.Y + 3);
+        return Rectangle.Intersect(new Rectangle(Point.Empty, size), region);
+    }
+
+    public static WheatSalePanel FindSelectedPanel(byte[] rgb, Rectangle bounds, Transform layout, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!HasCloseButton(rgb, bounds, layout)) return null;
+        var frame = new SaleFrame(rgb, bounds);
+        return frame.HasPublishButton(layout) && frame.Match(layout, Publish, 0, 0, out _, minimumScore: .89) > .89
+            ? ReadPanel(frame, layout, selectedOnly: true) : null;
+    }
+
+    private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout, bool selectedOnly = false)
     {
         var samples = layout.WithCachedCoordinates();
         var selected = frame.Match(samples, WheatTitle, 0, 0, out _, minimumScore: .88) >= .88;
+        if (selectedOnly && !selected) return null;
         return new WheatSalePanel {
             Layout = layout,
             Publish = layout.At(581, 449),
@@ -179,15 +200,15 @@ internal static partial class WheatSaleDetector
         }
     }
 
-    private static bool HasCloseButton(byte[] rgb, int width, int height, Transform map)
+    private static bool HasCloseButton(byte[] rgb, Rectangle bounds, Transform map)
     {
         var hits = 0;
         for (var y = 44; y <= 52; y += 4)
         for (var x = 695; x <= 703; x += 4)
         {
             var point = map.At(x, y);
-            if (point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height &&
-                IsCloseRed(rgb, 3 * (point.Y * width + point.X))) hits++;
+            if (bounds.Contains(point) &&
+                IsCloseRed(rgb, 3 * ((point.Y - bounds.Top) * bounds.Width + point.X - bounds.Left))) hits++;
         }
         return hits >= 5;
     }
@@ -251,16 +272,15 @@ internal static partial class WheatSaleDetector
         private const byte Gold = 4;
         private const byte Gray = 8;
         private const byte Classified = 16;
-        private readonly int width, height;
+        private readonly Rectangle bounds;
         private readonly byte[] rgb;
         private readonly byte[] colors;
 
-        public SaleFrame(byte[] rgb, int width, int height)
+        public SaleFrame(byte[] rgb, Rectangle bounds)
         {
-            this.width = width;
-            this.height = height;
+            this.bounds = bounds;
             this.rgb = rgb;
-            colors = new byte[width * height];
+            colors = new byte[bounds.Width * bounds.Height];
         }
 
         private byte GetColors(int index)
@@ -354,8 +374,8 @@ internal static partial class WheatSaleDetector
         }
 
         private bool PixelMatches(Point point, byte color, bool present) =>
-            point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height &&
-            ((GetColors(point.Y * width + point.X) & color) != 0) == present;
+            bounds.Contains(point) &&
+            ((GetColors((point.Y - bounds.Top) * bounds.Width + point.X - bounds.Left) & color) != 0) == present;
     }
 
     private sealed class Shape

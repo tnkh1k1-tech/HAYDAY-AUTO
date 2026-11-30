@@ -130,7 +130,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v71";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v72";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -741,19 +741,22 @@ internal sealed class TapWindow : Form
     private static int ScanHeight(Size size, int width) =>
         Math.Max(1, (int)Math.Round((double)size.Height * width / size.Width));
 
-    private static byte[] ReadRgb(Bitmap frame, int width, int height, CancellationToken token)
+    private static byte[] ReadRgb(Bitmap frame, int width, int height, CancellationToken token) =>
+        ReadRgb(frame, new Size(width, height), new Rectangle(0, 0, width, height), token);
+
+    private static byte[] ReadRgb(Bitmap frame, Size scanSize, Rectangle region, CancellationToken token)
     {
-        using (var scaled = new Bitmap(width, height))
+        using (var scaled = new Bitmap(region.Width, region.Height))
         {
             using (var graphics = Graphics.FromImage(scaled))
             {
                 graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
                 graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                graphics.DrawImage(frame, new Rectangle(0, 0, width, height));
+                graphics.DrawImage(frame, new Rectangle(-region.X, -region.Y, scanSize.Width, scanSize.Height));
             }
 
             var bgra = ReadBgra(scaled, token);
-            var rgb = new byte[width * height * 3];
+            var rgb = new byte[region.Width * region.Height * 3];
             for (int input = 0, output = 0; input < bgra.Length; input += 4, output += 3)
             {
                 rgb[output] = bgra[input + 2];
@@ -829,7 +832,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V71 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V72 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1348,13 +1351,21 @@ internal sealed class TapWindow : Form
     }
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
-        bool knownLayoutOnly, WheatSalePanelReadCache cache)
+        bool knownLayoutOnly, WheatSalePanelReadCache cache, bool selectedRegionOnly)
     {
         var width = WheatSaleDetector.ScanWidth;
         var height = ScanHeight(phoneSize, width);
+        var scanSize = new Size(width, height);
+        if (selectedRegionOnly && previous != null)
+        {
+            var bounds = WheatSaleDetector.SelectedPanelBounds(previous.Layout, scanSize);
+            if (bounds.Width < 1 || bounds.Height < 1) return null;
+            var selectedPixels = ReadRgb(frame, scanSize, bounds, token);
+            return WheatSaleDetector.FindSelectedPanel(selectedPixels, bounds, previous.Layout, token);
+        }
         var pixels = ReadRgb(frame, width, height, token);
         return cache == null ? WheatSaleDetector.Find(pixels, width, height, token, previous, knownLayoutOnly) :
-            cache.Read(pixels, new Size(width, height), previous, knownLayoutOnly, token);
+            cache.Read(pixels, scanSize, previous, knownLayoutOnly, token);
     }
 
     private async Task<(WheatSalePanel Panel, Size Size, ShopSnapshot Shop)> ScanSaleStart(string serial,
@@ -1381,11 +1392,13 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
-        Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false, WheatSalePanelReadCache cache = null)
+        Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false, WheatSalePanelReadCache cache = null,
+        bool selectedRegionOnly = false)
     {
         var size = phoneSize ?? frame.Size;
         var layoutHint = useLayoutHint && size == lastSalePanel.Size ? lastSalePanel.Panel : null;
-        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null, cache), token);
+        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null,
+            cache, selectedRegionOnly), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
@@ -1400,6 +1413,7 @@ internal sealed class TapWindow : Form
         var savedScrcpySample = false;
         var quickPriceCheck = afterPriceChange && scrcpyPriceMisses >= 2;
         var fastUsb = preferFastUsb && saleRawCaptureDevice == serial;
+        var fastSelection = fastUsb && requireWheat;
         saleLog?.Write(afterPriceChange
             ? "Chờ xác nhận giá 1 xu" + (quickPriceCheck ? " · ưu tiên ADB sau 4 ảnh scrcpy" : "")
             : requirePublishReady ? "Chờ bảng giá sẵn sàng đăng 10 lúa" :
@@ -1425,12 +1439,13 @@ internal sealed class TapWindow : Form
                 if (requireNewPanel) return IsNewPanel(panel);
                 if (requirePublishReady) return panel.CanPublishTenWheat;
                 if (afterAdjustment) return panel.CanPublish;
+                if (fastSelection) return panel.CanContinueAfterSelectingWheat;
                 return !requireWheat || (panel.WheatSelected && panel.HasReadableQuantity &&
                     (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice));
             }
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize,
-                    knownLayoutOnly: fastUsb || ++probes <= 2, cache: cache)).Panel,
+                    knownLayoutOnly: fastUsb || ++probes <= 2, cache: cache, selectedRegionOnly: fastSelection)).Panel,
                 Confirm, token,
                 maxAttempts: quickPriceCheck ? 4 : allowMissingPanel ? 6 : int.MaxValue,
                 frameTimes: fastUsb ? FastUsbSaleFrameTimes : afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
@@ -1481,6 +1496,11 @@ internal sealed class TapWindow : Form
                     if (screen.Panel.CanPublishTenWheat) return screen;
                     continue;
                 }
+                if (fastSelection && screen.Panel.HasReadableQuantity)
+                {
+                    if (screen.Panel.CanContinueAfterSelectingWheat) return screen;
+                    continue;
+                }
                 if (afterPriceChange && screen.Panel.HasReadableQuantity)
                 {
                     scrcpyPriceMisses = priceMiss && screen.Panel.CanPublish ? scrcpyPriceMisses + 1 : 0;
@@ -1501,7 +1521,7 @@ internal sealed class TapWindow : Form
             }
         }
         if (requireNewPanel || allowMissingPanel) return default;
-        if (requirePublishReady)
+        if (requirePublishReady || fastSelection)
             throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity
             ? "Đã bấm chọn Lúa mì nhưng chưa xác nhận được mặt hàng trên màn hình đặt giá."
