@@ -6,16 +6,18 @@ using System.Threading;
 
 internal sealed class FarmPlantingPlan
 {
-    public FarmPlantingPlan(Point start, Point[] sweep, Point[] samples)
+    public FarmPlantingPlan(Point start, Point[] sweep, Point[] samples, Rectangle[] areas)
     {
         Start = start;
         Sweep = sweep;
         Samples = samples;
+        Areas = areas;
     }
 
     public Point Start { get; }
     public Point[] Sweep { get; }
     public Point[] Samples { get; }
+    public Rectangle[] Areas { get; }
 }
 
 internal static class FarmPlantingVision
@@ -39,6 +41,79 @@ internal static class FarmPlantingVision
             }
         }
 
+        return PlanRows(empty.Size, plantingSoil, harvested, token);
+    }
+
+    public static FarmPlantingPlan PlanBareField(FarmFrame frame, CancellationToken token)
+    {
+        var width = frame.Size.Width;
+        var height = frame.Size.Height;
+        var search = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 88 / 100, height * 93 / 100);
+        var soil = new bool[width * height];
+        for (var y = search.Top; y < search.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = search.Left; x < search.Right; x++)
+                soil[y * width + x] = IsSoil(frame.Pixels, (y * width + x) * 3);
+        }
+
+        var dense = new bool[soil.Length];
+        for (var y = search.Top; y < search.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = search.Left; x < search.Right; x++)
+                dense[y * width + x] = Neighborhood(soil, width, x, y, radius: 2) >= 16;
+        }
+
+        var queue = new int[soil.Length];
+        var bestCount = width * height * 9 / 100;
+        FarmPlantingPlan bestPlan = null;
+        var tail = 0;
+        void Add(int pixel)
+        {
+            if (!dense[pixel]) return;
+            dense[pixel] = false;
+            queue[tail++] = pixel;
+        }
+
+        for (var y = search.Top; y < search.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = search.Left; x < search.Right; x++)
+            {
+                var pixel = y * width + x;
+                if (!dense[pixel]) continue;
+                tail = 0;
+                Add(pixel);
+                var area = new Rectangle(x, y, 1, 1);
+                for (var head = 0; head < tail; head++)
+                {
+                    var cell = queue[head];
+                    area = Rectangle.Union(area, new Rectangle(cell % width, cell / width, 1, 1));
+                    Add(cell - 1);
+                    Add(cell + 1);
+                    Add(cell - width);
+                    Add(cell + width);
+                }
+                // A broad, compact patch distinguishes tilled fields from dirt roads.
+                if (tail <= bestCount || area.Width < width / 4 || area.Height < height / 4 ||
+                    tail < area.Width * area.Height * .46) continue;
+
+                var fieldMask = new bool[soil.Length];
+                for (var i = 0; i < tail; i++) fieldMask[queue[i]] = soil[queue[i]];
+                var plan = PlanRows(frame.Size, fieldMask, new[] { area }, token);
+                if (plan == null) continue;
+                bestCount = tail;
+                bestPlan = plan;
+            }
+        }
+        return bestPlan;
+    }
+
+    private static FarmPlantingPlan PlanRows(Size size, bool[] plantingSoil, Rectangle[] areas, CancellationToken token)
+    {
+        var width = size.Width;
+        var height = size.Height;
         var rows = new List<(int Y, int Left, int Right)>();
         var lowerEdge = height * 88 / 100;
         for (var y = height * 7 / 100 + 4; y < height * 95 / 100; y += 8)
@@ -84,7 +159,7 @@ internal static class FarmPlantingVision
         }
         if (samples.Count == 0) return null;
         var start = samples.OrderBy(point => Math.Abs(point.X - width * 66 / 100) + Math.Abs(point.Y - height / 2)).First();
-        return new FarmPlantingPlan(start, corners.ToArray(), samples.ToArray());
+        return new FarmPlantingPlan(start, corners.ToArray(), samples.ToArray(), areas);
     }
 
     public static bool WasPlanted(FarmFrame empty, FarmFrame current, FarmPlantingPlan plan)
@@ -156,11 +231,11 @@ internal static class FarmPlantingVision
         return match;
     }
 
-    private static int Neighborhood(bool[] mask, int width, int x, int y)
+    private static int Neighborhood(bool[] mask, int width, int x, int y, int radius = 1)
     {
         var count = 0;
-        for (var dy = -1; dy <= 1; dy++)
-        for (var dx = -1; dx <= 1; dx++)
+        for (var dy = -radius; dy <= radius; dy++)
+        for (var dx = -radius; dx <= radius; dx++)
             if (mask[(y + dy) * width + x + dx]) count++;
         return count;
     }
