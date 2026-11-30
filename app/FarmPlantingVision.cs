@@ -154,6 +154,22 @@ internal static class FarmPlantingVision
         return PlanRemainingMask(current.Size, soil, null, token);
     }
 
+    public static bool HasHiddenSoil(Size size, FarmPlantingPlan plan, Rectangle visible, CancellationToken token)
+    {
+        if (plan.Areas.All(area => visible.Contains(area))) return false;
+        var hidden = new bool[plan.Soil.Length];
+        for (var y = 0; y < size.Height; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = 0; x < size.Width; x++)
+            {
+                var i = y * size.Width + x;
+                hidden[i] = plan.Soil[i] && !visible.Contains(x, y);
+            }
+        }
+        return PlanRemainingMask(size, hidden, null, token) != null;
+    }
+
     private static FarmPlantingPlan PlanRemainingMask(Size size, bool[] soil, bool[] covered, CancellationToken token)
     {
         var width = size.Width;

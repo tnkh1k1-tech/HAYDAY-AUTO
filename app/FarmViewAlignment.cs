@@ -33,25 +33,38 @@ internal static class FarmViewAlignment
 
         const int maxX = 64;
         const int maxY = 36;
-        var scores = new int[2 * maxY + 1, 2 * maxX + 1];
-        var bestScore = -1;
-        var best = Point.Empty;
         var pixels = landmarks.ToArray();
+        var margin = Math.Max(4, pixels.Length / 18);
+        var scores = new int[2 * maxY + 1, 2 * maxX + 1];
+        var best = Point.Empty;
+        var bestScore = CountMatches(0, 0, 0);
+        scores[maxY, maxX] = bestScore;
+
+        int CountMatches(int dx, int dy, int cutoff)
+        {
+            var matches = 0;
+            for (var i = 0; i < pixels.Length; i++)
+            {
+                // A rejected candidate cannot beat the best score or make the result ambiguous.
+                if (matches + pixels.Length - i < cutoff) return -1;
+                var point = pixels[i];
+                var x = point.X + dx;
+                var y = point.Y + dy;
+                if (x < 0 || x >= width || y < 0 || y >= height) continue;
+                var origin = (point.Y * width + point.X) * 3;
+                var target = (y * width + x) * 3;
+                if (Difference(before.Pixels, origin, after.Pixels, target) < 78) matches++;
+            }
+            return matches;
+        }
+
         for (var dy = -maxY; dy <= maxY; dy++)
         {
             token.ThrowIfCancellationRequested();
             for (var dx = -maxX; dx <= maxX; dx++)
             {
-                var matches = 0;
-                foreach (var point in pixels)
-                {
-                    var x = point.X + dx;
-                    var y = point.Y + dy;
-                    if (x < 0 || x >= width || y < 0 || y >= height) continue;
-                    var origin = (point.Y * width + point.X) * 3;
-                    var target = (y * width + x) * 3;
-                    if (Difference(before.Pixels, origin, after.Pixels, target) < 78) matches++;
-                }
+                if (dx == 0 && dy == 0) continue;
+                var matches = CountMatches(dx, dy, bestScore - margin + 1);
                 scores[dy + maxY, dx + maxX] = matches;
                 if (matches < bestScore || (matches == bestScore && Math.Abs(dx) + Math.Abs(dy) >= Math.Abs(best.X) + Math.Abs(best.Y)))
                     continue;
@@ -65,12 +78,19 @@ internal static class FarmViewAlignment
         for (var dx = -maxX; dx <= maxX; dx++)
         {
             if (Math.Abs(dx - best.X) <= 3 && Math.Abs(dy - best.Y) <= 3) continue;
-            if (bestScore - scores[dy + maxY, dx + maxX] < Math.Max(4, pixels.Length / 18)) return null;
+            if (bestScore - scores[dy + maxY, dx + maxX] < margin) return null;
         }
         return best;
     }
 
     public static Point Move(Point point, Point offset) => new Point(point.X + offset.X, point.Y + offset.Y);
+
+    public static Rectangle VisibleInReference(Rectangle bounds, Point offset)
+    {
+        var visible = bounds;
+        visible.Offset(-offset.X, -offset.Y);
+        return Rectangle.Intersect(bounds, visible);
+    }
 
     public static Rectangle[] MoveAreas(Rectangle[] areas, Point offset, Rectangle bounds)
     {
