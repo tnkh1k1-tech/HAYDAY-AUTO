@@ -46,9 +46,6 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ## Bot cào · trồng · bán
 
-1. Trong game, bấm một ô lúa chín để hiện lưỡi liềm. Trong **Công cụ**, chọn **Mẫu lưỡi liềm** rồi bấm giữa lưỡi liềm trên ảnh xem trước.
-2. Bấm một ô đất trống trong game và mở trang có lúa mì. Trong **Công cụ**, chọn **Mẫu hạt lúa mì** rồi bấm giữa biểu tượng lúa mì trên ảnh xem trước.
-3. Quay về khung ruộng thấy quầy ven đường của mình. Chọn **Mẫu quầy** rồi bấm giữa quầy trên ảnh xem trước. Chụp mẫu khi hình sáng rõ và các mẫu ở xa mép ảnh.
-4. Giữ một cửa sổ scrcpy ngang và bấm **Bot cào · trồng · bán**. Bot cào lúa chín, mở bảng hạt giống và gieo lúa mì trên vùng đất vừa cào. Sau khi xác nhận mạ và mở quầy, bot bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
+Mở khung có ruộng lúa chín và quầy mái đỏ trang trí bóng xanh trong cửa sổ scrcpy ngang, rồi bấm **Bot cào · trồng · bán**. Bot tự tìm lưỡi liềm, hạt lúa mì và quầy. Sau khi cào, gieo lại và xác nhận mạ, bot mở quầy để bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
 
-Khung ruộng có thể thay đổi giữa các lần chạy. Bot chỉ xử lý phần đang nhìn thấy và cần thấy quầy trong khung để chuyển sang bán. Nếu mẫu bị che, khung thay đổi giữa thao tác hoặc ảnh chưa đủ rõ, bot dừng ở bước chưa xác nhận. Có thể dừng bằng **Ctrl + Alt + R**.
+Khung ruộng có thể thay đổi giữa các lần chạy. Bot xử lý phần ruộng đang nhìn thấy và cần thấy quầy để chuyển sang bán. Có thể dừng bằng **Ctrl + Alt + R**.

@@ -111,13 +111,13 @@ internal static class FarmPlantingVision
         return changed * 100 >= plan.Samples.Length * 65;
     }
 
-    public static (Point Previous, Rectangle SeedArea, bool FirstDot)? FindPicker(FarmFrame frame, Point selected,
+    public static (Point Previous, Rectangle SeedArea, bool FirstDot, int Spacing)? FindPicker(FarmFrame frame, Point selected,
         CancellationToken token)
     {
         var area = new Rectangle(selected.X - 190, selected.Y + 12, 295, 48);
         area.Intersect(Rectangle.Inflate(frame.Bounds, -10, -10));
         var best = 0;
-        (Point, Rectangle, bool)? match = null;
+        (Point, Rectangle, bool, int)? match = null;
         for (var y = area.Top; y < area.Bottom; y++)
         {
             token.ThrowIfCancellationRequested();
@@ -149,7 +149,7 @@ internal static class FarmPlantingVision
                     best = score;
                     var seeds = Rectangle.FromLTRB(left - 2 * spacing, y - 13 * spacing,
                         right + 5 * spacing, y - 2 * spacing);
-                    match = (new Point(left, y + 2), Rectangle.Intersect(seeds, frame.Bounds), firstDot);
+                    match = (new Point(left, y + 2), Rectangle.Intersect(seeds, frame.Bounds), firstDot, spacing);
                 }
             }
         }

@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+
+internal static class FarmAutoTargets
+{
+    private enum Tone { Red, Blue, Silver, Gold, Wood, NotSilver, NotGold }
+
+    private static readonly (int X, int Y, Tone Tone)[] Shop = {
+        (-27, -7, Tone.Red), (-17, -5, Tone.Red), (-13, 5, Tone.Red), (-5, 3, Tone.Red),
+        (3, -13, Tone.Red), (3, 5, Tone.Red), (11, 9, Tone.Red), (19, 7, Tone.Red), (25, 3, Tone.Red),
+        (-19, -13, Tone.Blue), (-5, -9, Tone.Blue), (1, -7, Tone.Blue), (9, -9, Tone.Blue),
+        (11, 1, Tone.Blue), (15, 3, Tone.Blue), (19, -1, Tone.Blue),
+        (-11, -11, Tone.Silver), (-9, -9, Tone.Silver), (9, -5, Tone.Silver), (11, -3, Tone.Silver)
+    };
+
+    private static readonly (int X, int Y, Tone Tone)[] Sickle = {
+        (6, -14, Tone.Silver), (11, -12, Tone.Silver), (4, -12, Tone.Silver), (-2, -10, Tone.Silver),
+        (-5, -8, Tone.Silver), (-6, -6, Tone.Silver), (-7, -4, Tone.Silver), (-6, -2, Tone.Silver),
+        (-6, 0, Tone.Silver), (-4, 2, Tone.Silver), (-3, 4, Tone.Silver), (-2, 8, Tone.Silver),
+        (4, -6, Tone.NotSilver), (7, -4, Tone.NotSilver), (5, 1, Tone.NotSilver),
+        (7, 5, Tone.NotSilver), (9, 8, Tone.NotSilver), (-10, 3, Tone.NotSilver),
+        (-4, 12, Tone.Wood), (-6, 14, Tone.Wood)
+    };
+
+    private static readonly (int X, int Y, Tone Tone)[] WheatSeed = {
+        (2, -12, Tone.Gold), (2, -8, Tone.Gold), (-2, -6, Tone.Gold), (8, -6, Tone.Gold),
+        (-6, -4, Tone.Gold), (0, -4, Tone.Gold), (8, -3, Tone.Gold), (-8, 0, Tone.Gold),
+        (-4, 2, Tone.Gold), (0, 2, Tone.Gold), (4, 2, Tone.Gold), (-8, 6, Tone.Gold), (-4, 8, Tone.Gold),
+        (-11, -12, Tone.NotGold), (10, -11, Tone.NotGold), (14, -5, Tone.NotGold),
+        (-15, 1, Tone.NotGold), (11, 4, Tone.NotGold), (-12, 10, Tone.NotGold)
+    };
+
+    private static readonly double[] Scales = { 1, .9, 1.1, .8, 1.2, .7, 1.3, 1.4 };
+
+    public static Point? FindShop(FarmFrame frame, CancellationToken token)
+    {
+        // This booth has blue and silver balloons across a red awning.
+        var search = Rectangle.FromLTRB(frame.Size.Width / 10, frame.Size.Height * 57 / 100,
+            frame.Size.Width * 9 / 10, frame.Size.Height - 7);
+        return Find(frame, search, Shop, 17, token);
+    }
+
+    public static Point? FindSickle(FarmFrame before, FarmFrame picker, Rectangle search, CancellationToken token)
+    {
+        if (before.Size != picker.Size) return null;
+        var center = Find(picker, search, Sickle, 17, token, before);
+        return center.HasValue ? new Point(center.Value.X - 3, center.Value.Y) : (Point?)null;
+    }
+
+    public static Point? FindWheatSeed(FarmFrame frame, Point previous, int spacing, CancellationToken token)
+    {
+        var center = new Point(previous.X + (int)Math.Round(spacing * 10.1),
+            previous.Y - (int)Math.Round(spacing * 6.7));
+        var radius = spacing * 2;
+        return Find(frame, Rectangle.FromLTRB(center.X - radius, center.Y - radius,
+            center.X + radius + 1, center.Y + radius + 1), WheatSeed, 17, token);
+    }
+
+    private static Point? Find(FarmFrame frame, Rectangle search, (int X, int Y, Tone Tone)[] shape,
+        int threshold, CancellationToken token, FarmFrame before = null)
+    {
+        var width = frame.Size.Width;
+        var results = new List<(Point Center, int Score)>();
+        foreach (var scale in Scales)
+        {
+            var samples = shape.Select(p => (X: (int)Math.Round(p.X * scale), Y: (int)Math.Round(p.Y * scale), Tone: p.Tone)).ToArray();
+            var possibleCenters = Rectangle.FromLTRB(-samples.Min(p => p.X), -samples.Min(p => p.Y),
+                width - samples.Max(p => p.X), frame.Size.Height - samples.Max(p => p.Y));
+            var area = Rectangle.Intersect(search, possibleCenters);
+            for (var y = area.Top; y < area.Bottom; y++)
+            {
+                token.ThrowIfCancellationRequested();
+                for (var x = area.Left; x < area.Right; x++)
+                {
+                    var score = 0;
+                    var newSilver = 0;
+                    var misses = 0;
+                    foreach (var sample in samples)
+                    {
+                        var pixel = ((y + sample.Y) * width + x + sample.X) * 3;
+                        if (Matches(frame.Pixels, pixel, sample.Tone))
+                        {
+                            score++;
+                            if (before != null && sample.Tone == Tone.Silver && !Matches(before.Pixels, pixel, Tone.Silver))
+                                newSilver++;
+                        }
+                        else if (++misses > samples.Length - threshold) break;
+                    }
+                    if (score >= threshold && (before == null || newSilver >= 5)) results.Add((new Point(x, y), score));
+                }
+            }
+        }
+
+        if (results.Count == 0) return null;
+        var best = results.OrderByDescending(result => result.Score).First();
+        return results.Any(result => result.Score >= best.Score - 1 &&
+            (Math.Abs(result.Center.X - best.Center.X) > 14 || Math.Abs(result.Center.Y - best.Center.Y) > 14))
+            ? (Point?)null : best.Center;
+    }
+
+    private static bool Matches(byte[] pixels, int index, Tone tone)
+    {
+        var r = pixels[index];
+        var g = pixels[index + 1];
+        var b = pixels[index + 2];
+        var silver = Math.Min(r, Math.Min(g, b)) >= 127 && Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 34;
+        var gold = r >= 205 && g >= 140 && b <= 120 && r - b >= 100 && g - b >= 50;
+        switch (tone)
+        {
+            case Tone.Red: return r > 115 && r >= g * 1.6 && r >= b * 1.45;
+            case Tone.Blue: return b > 105 && b - g >= 13 && b - r >= 28;
+            case Tone.Silver: return silver;
+            case Tone.Gold: return gold;
+            case Tone.NotSilver: return !silver;
+            case Tone.NotGold: return !gold;
+            default: return r >= 72 && r <= 186 && r - g >= 15 && g - b >= 10;
+        }
+    }
+}

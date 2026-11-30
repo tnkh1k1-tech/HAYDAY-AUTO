@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v56";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v57";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -813,7 +813,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V56 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V57 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1572,8 +1572,16 @@ internal sealed class TapWindow : Form
     {
         var path = BotTemplatePath(name);
         if (!File.Exists(path)) return null;
-        using (var image = new Bitmap(path))
-            return new FarmFrame(image.Size, ReadRgb(image, image.Width, image.Height, token));
+        try
+        {
+            using (var image = new Bitmap(path))
+                return new FarmFrame(image.Size, ReadRgb(image, image.Width, image.Height, token));
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+            error is ArgumentException || error is ExternalException)
+        {
+            return null;
+        }
     }
 
     private async Task<(FarmFrame Frame, Size PhoneSize)> ReadFarm(string serial, CancellationToken token,
@@ -1594,17 +1602,6 @@ internal sealed class TapWindow : Form
         var sickle = LoadBotTemplate("sickle", token);
         var seed = LoadBotTemplate("wheat-seed", token);
         var shop = LoadBotTemplate("farm-shop", token);
-        if (sickle == null || seed == null || shop == null)
-        {
-            toolsToggle.Checked = true;
-            var missing = new List<string>();
-            if (sickle == null) missing.Add("Mẫu lưỡi liềm");
-            if (seed == null) missing.Add("Mẫu hạt lúa mì");
-            if (shop == null) missing.Add("Mẫu quầy");
-            status.Text = "Vào Công cụ để lưu " + string.Join(", ", missing) + " trước khi chạy bot.";
-            return;
-        }
-
         var serial = Device;
         var lotLimit = (int)saleRepeats.Value;
         status.Text = "Bot đang đọc hình ruộng…";
@@ -1633,10 +1630,11 @@ internal sealed class TapWindow : Form
                 await Task.Delay(attempt == 0 ? 120 : 200, token);
                 var panel = await ReadFarm(serial, token, start.PhoneSize);
                 if (!FarmVision.SameView(current, panel.Frame, fields)) continue;
-                tool = await Task.Run(() => FarmVision.FindTemplate(panel.Frame, sickle, nearCrop, token), token);
+                tool = await Task.Run(() => FarmAutoTargets.FindSickle(current, panel.Frame, nearCrop, token) ??
+                    (sickle == null ? (Point?)null : FarmVision.FindTemplate(panel.Frame, sickle, nearCrop, token)), token);
             }
             if (!tool.HasValue)
-                throw new InvalidOperationException("Bot chưa xác nhận được lưỡi liềm ở ô vừa chọn. Kiểm tra ô lúa và mẫu lưỡi liềm.");
+                throw new InvalidOperationException("Bot chưa nhận diện được lưỡi liềm ở ô vừa chọn trong khung ruộng.");
 
             RecordedStep drag;
             if (plan.Sweep != null)
@@ -1690,7 +1688,8 @@ internal sealed class TapWindow : Form
 
         current = await ReplantWheat(serial, source, start.Frame, harvested.ToArray(), seed, token);
         status.Text = "Đã gieo lại lúa. Bot đang tìm quầy…";
-        var shopCenter = await Task.Run(() => FarmVision.FindTemplate(current, shop, current.Bounds, token), token);
+        var shopCenter = await Task.Run(() => FarmAutoTargets.FindShop(current, token) ??
+            (shop == null ? (Point?)null : FarmVision.FindTemplate(current, shop, current.Bounds, token)), token);
         if (!shopCenter.HasValue)
         {
             status.Text = "Đã gieo lại lúa. Bot chưa thấy quầy trong khung. Anh có thể mở quầy rồi bấm Bán 10 lúa · 1 xu.";
@@ -1731,7 +1730,7 @@ internal sealed class TapWindow : Form
         await Adb.Tap(serial, target.X, target.Y, token);
         var seedPoint = await FindWheatSeed(serial, phone, plan.Start, seed, empty, harvested, token);
         if (!seedPoint.HasValue)
-            throw new InvalidOperationException("Đã cào lúa. Bot chưa tìm được hạt lúa mì trong bảng gieo. Anh kiểm tra Mẫu hạt lúa mì.");
+            throw new InvalidOperationException("Đã cào lúa. Bot chưa nhận diện được hạt lúa mì trong bảng gieo.");
 
         var path = FarmVision.InterpolateSweep(seedPoint.Value, plan.Sweep);
         var drag = new RecordedStep(path.Select(point => ScanPointToPhone(point, phone, empty.Size)).ToArray(),
@@ -1769,7 +1768,8 @@ internal sealed class TapWindow : Form
             var panel = picker.Value;
             if (panel.FirstDot)
             {
-                var point = await Task.Run(() => FarmVision.FindTemplate(frame, seed, panel.SeedArea, token), token);
+                var point = await Task.Run(() => FarmAutoTargets.FindWheatSeed(frame, panel.Previous, panel.Spacing, token) ??
+                    (seed == null ? (Point?)null : FarmVision.FindTemplate(frame, seed, panel.SeedArea, token)), token);
                 if (point.HasValue)
                 {
                     var pickerArea = panel.SeedArea;
