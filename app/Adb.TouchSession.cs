@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -148,47 +149,75 @@ internal static partial class Adb
             throw new InvalidOperationException("Chưa mở được cảm ứng trực tiếp. Hãy kiểm tra USB và bộ scrcpy 5.0.1.");
         }
 
-        public async Task Drag(RecordedStep step, Size phoneSize, CancellationToken token)
+        public Task Drag(RecordedStep step, Size phoneSize, CancellationToken token) =>
+            Drag(new[] { step.Path }, step.DurationMilliseconds, phoneSize, token);
+
+        public Task DragTwo(Point[] first, Point[] second, int durationMilliseconds,
+            Size phoneSize, CancellationToken token) =>
+            Drag(new[] { first, second }, durationMilliseconds, phoneSize, token);
+
+        private async Task Drag(Point[][] paths, int durationMilliseconds, Size phoneSize, CancellationToken token)
         {
-            if (!step.IsDrag || phoneSize.Width <= 0 || phoneSize.Height <= 0 ||
+            if (paths.Any(path => path.Length < 2) || phoneSize.Width <= 0 || phoneSize.Height <= 0 ||
                 phoneSize.Width > ushort.MaxValue || phoneSize.Height > ushort.MaxValue)
                 throw new InvalidOperationException("Đường kéo hoặc kích thước màn hình không hợp lệ.");
             var bounds = new Rectangle(Point.Empty, phoneSize);
-            foreach (var point in step.Path)
+            foreach (var path in paths)
+            foreach (var point in path)
                 if (!bounds.Contains(point))
                     throw new InvalidOperationException("Có điểm kéo nằm ngoài màn hình điện thoại.");
 
             token.ThrowIfCancellationRequested();
             var stream = controller.GetStream();
-            var last = step.Start;
+            var last = new int[paths.Length];
+            var ticks = paths.Max(path => path.Length) - 1;
+            var pressed = 0;
             var finished = false;
             try
             {
-                Send(stream, Down, last, phoneSize);
-                var clock = Stopwatch.StartNew();
-                var interval = Math.Max(12.0, (double)step.DurationMilliseconds / (step.Path.Length - 1));
-                for (var i = 1; i < step.Path.Length; i++)
+                for (var finger = 0; finger < paths.Length; finger++)
                 {
-                    var remaining = (int)Math.Ceiling(i * interval - clock.Elapsed.TotalMilliseconds);
+                    pressed++;
+                    Send(stream, Down, finger, paths[finger][0], phoneSize);
+                }
+                if (paths.Length == 2) await Task.Delay(40, token).ConfigureAwait(false);
+                var clock = Stopwatch.StartNew();
+                var interval = Math.Max(12.0, (double)durationMilliseconds / ticks);
+                for (var tick = 1; tick <= ticks; tick++)
+                {
+                    var remaining = (int)Math.Ceiling(tick * interval - clock.Elapsed.TotalMilliseconds);
                     if (remaining > 0) await Task.Delay(remaining, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    last = step.Path[i];
-                    Send(stream, Move, last, phoneSize);
+                    for (var finger = 0; finger < paths.Length; finger++)
+                    {
+                        var path = paths[finger];
+                        var index = (int)((long)tick * (path.Length - 1) / ticks);
+                        if (last[finger] == index) continue;
+                        last[finger] = index;
+                        Send(stream, Move, finger, path[index], phoneSize);
+                    }
                 }
                 finished = true;
             }
             finally
             {
-                try { Send(stream, Up, last, phoneSize); }
-                catch (IOException) when (!finished) { }
+                IOException releaseError = null;
+                for (var finger = pressed - 1; finger >= 0; finger--)
+                {
+                    try { Send(stream, Up, finger, paths[finger][last[finger]], phoneSize); }
+                    catch (IOException error) { releaseError = releaseError ?? error; }
+                }
+                if (finished && releaseError != null)
+                    throw new IOException("Chưa nhả được thao tác cảm ứng.", releaseError);
             }
         }
 
-        private void Send(NetworkStream stream, byte action, Point point, Size screen)
+        private void Send(NetworkStream stream, byte action, int finger, Point point, Size screen)
         {
-            // scrcpy 5.0.1 INJECT_TOUCH_EVENT, with one finger and no mouse buttons.
+            // scrcpy converts Down and Up on the secondary pointer to Android's pointer actions.
             packet[0] = Touch;
             packet[1] = action;
+            WriteBigEndian(2, finger, 8);
             WriteBigEndian(10, point.X, 4);
             WriteBigEndian(14, point.Y, 4);
             WriteBigEndian(18, screen.Width, 2);

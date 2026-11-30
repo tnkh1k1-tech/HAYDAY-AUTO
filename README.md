@@ -54,4 +54,6 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 Mở khung có ruộng lúa chín và quầy mái đỏ trang trí bóng xanh trong cửa sổ scrcpy ngang, rồi bấm **Bot cào · trồng · bán**. Bot tự tìm lưỡi liềm, hạt lúa mì và quầy. Sau khi cào, gieo lại và xác nhận mạ, bot mở quầy để bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
 
+Để thử cào hai dải ruộng cùng lúc, bật **Thử cào 2 ngón** trước khi bấm **Bot cào · trồng · bán**. Bot thử hai ngón một lần trên cụm đủ rộng và cào bù bằng một ngón. Nếu lượt thử làm đổi mức zoom, đưa ruộng về góc cũ rồi tắt tùy chọn trước khi chạy lại.
+
 Khung ruộng có thể thay đổi giữa các lần chạy. Bot xử lý phần ruộng đang nhìn thấy và cần thấy quầy để chuyển sang bán. Có thể dừng bằng **Ctrl + Alt + R**.

@@ -136,10 +136,36 @@ internal static class FarmVision
     public static Point[] BuildHarvestSweep(FarmHarvestPlan plan, Size size, Point offset)
     {
         var bands = HarvestBands(size);
-        var path = new List<Point>();
         var selected = FarmViewAlignment.Move(plan.Start, offset);
-        if (bands.Any(band => band.Contains(selected))) path.Add(selected);
-        var reverse = false;
+        return BuildHarvestSweep(VisibleHarvestRows(plan, bands, offset), bands, selected, reverse: false);
+    }
+
+    public static (Point[] Left, Point[] Right)? BuildTwoFingerHarvestSweep(FarmHarvestPlan plan, Size size, Point offset)
+    {
+        var bands = HarvestBands(size);
+        var rows = VisibleHarvestRows(plan, bands, offset).ToArray();
+        if (rows.Count(row => row.Right - row.Left >= 70) < 4) return null;
+
+        var left = new List<(int Y, int Left, int Right)>();
+        var right = new List<(int Y, int Left, int Right)>();
+        foreach (var row in rows)
+        {
+            if (row.Right - row.Left < 12)
+            {
+                left.Add(row);
+                continue;
+            }
+            var center = (row.Left + row.Right) / 2;
+            // Both contacts cover the center of each row.
+            left.Add((row.Y, row.Left, center + 3));
+            right.Add((row.Y, center - 3, row.Right));
+        }
+        return (BuildHarvestSweep(left, bands, null, reverse: false),
+            BuildHarvestSweep(right, bands, null, reverse: true));
+    }
+
+    private static IEnumerable<(int Y, int Left, int Right)> VisibleHarvestRows(FarmHarvestPlan plan, Rectangle[] bands, Point offset)
+    {
         foreach (var row in plan.Rows)
         {
             var y = row.Y + offset.Y;
@@ -147,11 +173,22 @@ internal static class FarmVision
             if (band.IsEmpty) continue;
             var left = Math.Max(band.Left, row.Left + offset.X);
             var right = Math.Min(band.Right - 1, row.Right + offset.X);
-            if (left > right) continue;
+            if (left <= right) yield return (y, left, right);
+        }
+    }
+
+    private static Point[] BuildHarvestSweep(IEnumerable<(int Y, int Left, int Right)> rows,
+        Rectangle[] bands, Point? selected, bool reverse)
+    {
+        var path = new List<Point>();
+        if (selected.HasValue && bands.Any(band => band.Contains(selected.Value))) path.Add(selected.Value);
+        foreach (var (y, left, right) in rows)
+        {
             if (path.Count > 0)
             {
                 var last = path[path.Count - 1];
                 var nextX = reverse ? right : left;
+                var band = bands.First(bounds => y >= bounds.Top && y < bounds.Bottom);
                 var lastBand = bands.First(bounds => last.Y >= bounds.Top && last.Y < bounds.Bottom);
                 if (lastBand != band)
                 {
