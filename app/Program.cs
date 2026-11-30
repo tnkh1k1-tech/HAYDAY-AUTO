@@ -137,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v79";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v80";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -237,7 +237,8 @@ internal sealed class TapWindow : Form
         chooseSickle.Click += async (sender, args) => await Run(token => CaptureBotTemplate("sickle", "lưỡi liềm", token));
         chooseWheatSeed.Click += async (sender, args) => await Run(token => CaptureBotTemplate("wheat-seed", "hạt lúa mì trong bảng gieo", token));
         chooseFarmShop.Click += async (sender, args) => await Run(token => CaptureBotTemplate("farm-shop", "quầy của anh", token));
-        harvestAndSell.Click += async (sender, args) => await Run(token => RunSale("Bot cào · trồng · bán", HarvestAndSell, token));
+        harvestAndSell.Click += async (sender, args) => await Run(token => RunSale("Bot cào · trồng · bán", HarvestAndSell, token,
+            focusScrcpy: false));
         clear.Click += (sender, args) => ResetSteps();
         remove.Click += (sender, args) => {
             if (list.SelectedIndex < 0) return;
@@ -851,7 +852,7 @@ internal sealed class TapWindow : Form
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
         ScreenCoordinates.ToDesktop(point, new Rectangle(Point.Empty, phone), scan);
 
-    private async Task RunSale(string name, Func<CancellationToken, Task> action, CancellationToken token)
+    private async Task RunSale(string name, Func<CancellationToken, Task> action, CancellationToken token, bool focusScrcpy = true)
     {
         selling = true;
         triedSaleTapSession = false;
@@ -873,7 +874,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V79 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V80 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -883,7 +884,7 @@ internal sealed class TapWindow : Form
             if (devices.Items.Count == 1 && toggleRecordingInstalled)
             {
                 saleWindowCandidate = ScrcpyWindow.FindSaleWindow();
-                if (saleWindowCandidate != IntPtr.Zero && ScrcpyWindow.TryClientBounds(saleWindowCandidate, out var client))
+                if (focusScrcpy && saleWindowCandidate != IntPtr.Zero && ScrcpyWindow.TryClientBounds(saleWindowCandidate, out var client))
                 {
                     ScrcpyWindow.TryFocusWindow(saleWindowCandidate);
                     if (WindowState != FormWindowState.Minimized && Bounds.IntersectsWith(client))
@@ -1698,14 +1699,14 @@ internal sealed class TapWindow : Form
         Replay(sequence, recordingSize, (int)delay.Value, token);
 
     private async Task Replay(RecordedStep[] sequence, Size screenSize, int delayMilliseconds, CancellationToken token,
-        Color[] referenceFrame = null)
+        Color[] referenceFrame = null, bool phoneTouch = false)
     {
         direct.Checked = false;
         recordingBadge?.Hide();
         replaying = true;
         try
         {
-            await ReplaySteps(sequence, screenSize, delayMilliseconds, token, referenceFrame);
+            await ReplaySteps(sequence, screenSize, delayMilliseconds, token, referenceFrame, phoneTouch);
         }
         finally
         {
@@ -1716,7 +1717,7 @@ internal sealed class TapWindow : Form
     }
 
     private async Task ReplaySteps(RecordedStep[] sequence, Size screenSize, int delayMilliseconds,
-        CancellationToken token, Color[] referenceFrame)
+        CancellationToken token, Color[] referenceFrame, bool phoneTouch)
     {
         var serial = Device;
         status.Text = "Đang kiểm tra kích thước màn hình trước khi chạy…";
@@ -1728,22 +1729,39 @@ internal sealed class TapWindow : Form
                 throw new InvalidOperationException("Khung ruộng hiện tại khác lúc ghi. Đưa ruộng về đúng vị trí và mức zoom rồi bấm Cào lúa lại.");
         }
         var window = IntPtr.Zero;
+        Adb.TouchSession touch = null;
         if (sequence.Any(step => step.IsDrag))
         {
-            window = ScrcpyWindow.FocusForReplay(lastScrcpyWindow);
-            await Task.Delay(150, token);
+            if (phoneTouch)
+            {
+                status.Text = "Đang mở điều khiển cảm ứng trực tiếp…";
+                touch = await Adb.TouchSession.Open(serial, token);
+            }
+            else
+            {
+                window = ScrcpyWindow.FocusForReplay(lastScrcpyWindow);
+                await Task.Delay(150, token);
+            }
         }
-        for (var i = 0; i < sequence.Length; i++)
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var step = sequence[i];
-            status.Text = string.Format(CultureInfo.InvariantCulture, "Đang chạy bước {0}/{1}…", i + 1, sequence.Length);
-            if (step.IsDrag) await MouseDragReplay.Play(window, screenSize, step, token);
-            else await Adb.Tap(serial, step.Start.X, step.Start.Y, token);
-            if (i + 1 < sequence.Length)
-                await Task.Delay(delayMilliseconds, token);
+            for (var i = 0; i < sequence.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var step = sequence[i];
+                status.Text = string.Format(CultureInfo.InvariantCulture, "Đang chạy bước {0}/{1}…", i + 1, sequence.Length);
+                if (!step.IsDrag) await Adb.Tap(serial, step.Start.X, step.Start.Y, token);
+                else if (touch != null) await touch.Drag(step, screenSize, token);
+                else await MouseDragReplay.Play(window, screenSize, step, token);
+                if (i + 1 < sequence.Length)
+                    await Task.Delay(delayMilliseconds, token);
+            }
+            status.Text = "Đã chạy đủ " + sequence.Length + " bước. Xem phản hồi trong scrcpy.";
         }
-        status.Text = "Đã chạy đủ " + sequence.Length + " bước. Xem phản hồi trong scrcpy.";
+        finally
+        {
+            if (touch != null) await touch.Close();
+        }
     }
 
     private void Mark(MouseEventArgs args)
@@ -1860,6 +1878,14 @@ internal sealed class TapWindow : Form
 
     private async Task HarvestAndSell(CancellationToken token)
     {
+        status.Text = "Bot đang mở điều khiển cảm ứng trực tiếp…";
+        var touch = await Adb.TouchSession.Open(Device, token);
+        try { await HarvestAndSell(touch, token); }
+        finally { await touch.Close(); }
+    }
+
+    private async Task HarvestAndSell(Adb.TouchSession touch, CancellationToken token)
+    {
         var sickle = LoadBotTemplate("sickle", token);
         var seed = LoadBotTemplate("wheat-seed", token);
         var shop = LoadBotTemplate("farm-shop", token);
@@ -1867,9 +1893,8 @@ internal sealed class TapWindow : Form
         var lotLimit = (int)saleRepeats.Value;
         status.Text = "Bot đang đọc hình ruộng…";
         var start = await ReadFarm(serial, token);
-        var source = saleScreen;
-        if (source == null || source.PhoneSize != start.PhoneSize || start.PhoneSize.Width <= start.PhoneSize.Height)
-            throw new InvalidOperationException("Mở một cửa sổ scrcpy ngang, nhìn rõ game, rồi chạy bot lại.");
+        if (start.PhoneSize.Width <= start.PhoneSize.Height)
+            throw new InvalidOperationException("Mở Hay Day ở màn hình ngang trên điện thoại rồi chạy bot lại.");
         var current = start.Frame;
         var harvested = new List<Rectangle>();
         var cameraOffset = Point.Empty;
@@ -1907,11 +1932,7 @@ internal sealed class TapWindow : Form
             var drag = new RecordedStep(path.Select(p => ScanPointToPhone(p, start.PhoneSize, current.Size)).ToArray(),
                 (path.Length - 1) * 16);
             saleLog?.Write("Cào lúa · lượt " + (pass + 1) + " · " + path.Length + " điểm kéo");
-            using (var visible = source.TryCapture(out var reason))
-            {
-                if (visible == null) throw new InvalidOperationException("Giữ cửa sổ scrcpy hiển thị rõ trong lúc bot cào · " + reason);
-            }
-            await MouseDragReplay.Play(source.Window, start.PhoneSize, drag, token);
+            await touch.Drag(drag, start.PhoneSize, token);
 
             var verified = false;
             for (var attempt = 0; attempt < 5; attempt++)
@@ -1944,7 +1965,7 @@ internal sealed class TapWindow : Form
         }
 
         var fieldsInStart = harvested.ToArray();
-        current = await ReplantWheat(serial, source, start.Frame, current, cameraOffset, fieldsInStart, seed, token);
+        current = await ReplantWheat(serial, touch, start.PhoneSize, start.Frame, current, cameraOffset, fieldsInStart, seed, token);
         var restored = await RestoreFarmView(serial, start.PhoneSize, start.Frame, current, fieldsInStart, null, token);
         var farmMessage = FarmViewAlignment.IsAtAnchor(restored.Offset) ? "" : " Camera chưa về đúng mốc ban đầu.";
         var hint = await Task.Run(() => FarmAutoTargets.FindShop(restored.Frame, token), token);
@@ -2061,11 +2082,10 @@ internal sealed class TapWindow : Form
         return null;
     }
 
-    private async Task<FarmFrame> ReplantWheat(string serial, ScrcpySaleScreen source, FarmFrame ripe, FarmFrame harvestedFrame,
-        Point cameraOffset, Rectangle[] harvested, FarmFrame seed, CancellationToken token)
+    private async Task<FarmFrame> ReplantWheat(string serial, Adb.TouchSession touch, Size phone, FarmFrame ripe,
+        FarmFrame harvestedFrame, Point cameraOffset, Rectangle[] harvested, FarmFrame seed, CancellationToken token)
     {
         status.Text = "Bot đang chờ camera ruộng đứng yên để gieo lại…";
-        var phone = source.PhoneSize;
         var (empty, fieldOffset) = await WaitForFarmToSettle(serial, phone, harvestedFrame, cameraOffset, harvested, token);
         (empty, fieldOffset) = await RestoreFarmView(serial, phone, ripe, empty, harvested, fieldOffset, token);
         if (fieldOffset.HasValue && !fieldOffset.Value.IsEmpty)
@@ -2107,11 +2127,7 @@ internal sealed class TapWindow : Form
             status.Text = pass == 0 ? "Bot đang gieo lại lúa mì…" : "Bot đang gieo bù các ô đất còn trống…";
             var first = ScanPointToPhone(selectedPlot, phone, empty.Size);
             saleLog?.Write("Gieo lúa mì · lượt " + (pass + 1) + " · ô đầu " + first.X + ", " + first.Y + " · " + path.Length + " điểm kéo");
-            using (var visible = source.TryCapture(out var reason))
-            {
-                if (visible == null) throw new InvalidOperationException("Giữ cửa sổ scrcpy hiển thị rõ trong lúc gieo · " + reason);
-            }
-            await MouseDragReplay.Play(source.Window, phone, drag, token);
+            await touch.Drag(drag, phone, token);
 
             var firstPlotVerified = false;
             var plannedCleanup = false;
@@ -2406,7 +2422,8 @@ internal sealed class TapWindow : Form
         }
 
         var presetDelay = (int)Math.Max(delay.Minimum, Math.Min(delay.Maximum, preset.DelayMilliseconds));
-        await Replay(preset.Steps, preset.ScreenSize, presetDelay, token, requiresDrag ? preset.ReferenceFrame : null);
+        await Replay(preset.Steps, preset.ScreenSize, presetDelay, token, requiresDrag ? preset.ReferenceFrame : null,
+            phoneTouch: requiresDrag);
     }
 
     private void OpenNamedRecording()

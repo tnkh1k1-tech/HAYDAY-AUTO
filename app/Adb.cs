@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-internal static class Adb
+internal static partial class Adb
 {
     private static readonly Regex SerialPattern = new Regex(@"^[A-Za-z0-9_.:\-\[\]]+$", RegexOptions.CultureInvariant);
 

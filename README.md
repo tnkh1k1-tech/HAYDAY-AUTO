@@ -48,6 +48,8 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 1. Ghi một bản cào lúa có ít nhất một bước **Kéo**. Bắt đầu với danh sách trống để tool lưu thêm khung ruộng lúc bật ghi. Dừng ghi rồi bấm **Công cụ → Lưu mẫu cào lúa**.
 2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi rồi bấm **Cào lúa**. Với mẫu có khung ruộng, tool đối chiếu ảnh hiện tại trước khi phát lại. Anh có thể mở bản ghi cũ để lưu mẫu, khi đó tự căn khung ruộng trước khi chạy. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng giữa chừng.
 
+**Cào lúa** và **Bot cào · trồng · bán** gửi đường kéo trực tiếp tới điện thoại, nên vẫn dùng được chuột Windows trong lúc bot chạy. Dùng bộ scrcpy 5.0.1 đã giải nén đầy đủ, có tệp `scrcpy-server` cạnh `scrcpy.exe`.
+
 ## Bot cào · trồng · bán
 
 Mở khung có ruộng lúa chín và quầy mái đỏ trang trí bóng xanh trong cửa sổ scrcpy ngang, rồi bấm **Bot cào · trồng · bán**. Bot tự tìm lưỡi liềm, hạt lúa mì và quầy. Sau khi cào, gieo lại và xác nhận mạ, bot mở quầy để bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
