@@ -29,6 +29,8 @@ internal sealed class TapWindow : Form
 {
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
     private static readonly int[] FastUsbSaleFrameTimes = { 0, 25, 55, 95 };
+    private const int ScrcpyMissesBeforeAdb = 2;
+    private const int ScrcpyRetryInterval = 5;
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
     private static readonly int[] ShopSettleFrameTimes = { 80, 150, 280, 450 };
     private static readonly int[] FarmShopOpenFrameTimes = { 80, 170, 320 };
@@ -133,7 +135,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v73";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v74";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -867,7 +869,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V73 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V74 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -946,7 +948,8 @@ internal sealed class TapWindow : Form
 
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
         Func<T, bool> confirmed, CancellationToken token, int maxAttempts = int.MaxValue, int[] frameTimes = null,
-        Func<T, string> describe = null, Action<Bitmap, T> onLastMiss = null, SaleReadStep? step = null) where T : class
+        Func<T, string> describe = null, Action<Bitmap, T> onLastMiss = null, SaleReadStep? step = null,
+        bool preferAdbAfterMisses = false) where T : class
     {
         var source = saleScreen;
         if (source == null) return null;
@@ -960,8 +963,19 @@ internal sealed class TapWindow : Form
         var times = frameTimes ?? SaleFrameTimes;
         var attempts = Math.Min(times.Length, maxAttempts);
         var consecutiveMisses = 0;
-        if (step.HasValue && consecutiveSaleReadMisses.TryGetValue(step.Value, out consecutiveMisses) && consecutiveMisses >= 2)
+        if (step.HasValue && consecutiveSaleReadMisses.TryGetValue(step.Value, out consecutiveMisses) &&
+            consecutiveMisses >= ScrcpyMissesBeforeAdb)
+        {
+            if (preferAdbAfterMisses && consecutiveMisses < ScrcpyMissesBeforeAdb + ScrcpyRetryInterval)
+            {
+                token.ThrowIfCancellationRequested();
+                consecutiveSaleReadMisses[step.Value] = consecutiveMisses + 1;
+                saleFrameMisses++;
+                saleLog?.Write("Ưu tiên ảnh ADB USB · " + step.Value);
+                return null;
+            }
             attempts = Math.Min(attempts, 5);
+        }
 
         T lastRead = null;
         var clock = Stopwatch.StartNew();
@@ -993,7 +1007,12 @@ internal sealed class TapWindow : Form
 
         if (reason == null)
         {
-            if (step.HasValue) consecutiveSaleReadMisses[step.Value] = Math.Min(2, consecutiveMisses + 1);
+            if (step.HasValue)
+            {
+                var limit = ScrcpyMissesBeforeAdb + ScrcpyRetryInterval;
+                consecutiveSaleReadMisses[step.Value] = consecutiveMisses < limit
+                    ? consecutiveMisses + 1 : ScrcpyMissesBeforeAdb;
+            }
             reason = "hết lượt kiểm tra · " + attempts + " ảnh";
         }
         saleFrameMisses++;
@@ -1342,6 +1361,21 @@ internal sealed class TapWindow : Form
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
         if (!screen.Panel.PriceOne && screen.Panel.CanLowerPrice)
         {
+            if (!captureAfter && saleRawCaptureDevice == serial)
+            {
+                var session = await GetSaleTapSession(serial, token);
+                if (session != null)
+                {
+                    var scan = new Size(WheatSaleDetector.ScanWidth, ScanHeight(screen.Size, WheatSaleDetector.ScanWidth));
+                    var lower = ScanPointToPhone(screen.Panel.LowerPrice, screen.Size, scan);
+                    var publish = ScanPointToPhone(screen.Panel.Publish, screen.Size, scan);
+                    var clock = Stopwatch.StartNew();
+                    status.Text = prefix + "Đang đặt giá 1 xu và đưa ra bán…";
+                    await session.TapPair(lower.X, lower.Y, publish.X, publish.Y, token);
+                    saleLog?.Write("ADB gửi cùng lượt · chọn giá thấp nhất và đưa ra bán", clock);
+                    return null;
+                }
+            }
             saleLog?.Write("Chọn giá thấp nhất");
             await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);
             return await PublishSalePanel(serial, screen, prefix,
@@ -1488,7 +1522,8 @@ internal sealed class TapWindow : Form
                 frameTimes: fastUsb ? FastUsbSaleFrameTimes : afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
                 onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
-                step: step);
+                step: step,
+                preferAdbAfterMisses: fastUsb && step != SaleReadStep.AdjustPrice && step != SaleReadStep.AdjustQuantity);
             if (cache.ReusedReads > 0)
                 saleLog?.Write("Dùng lại nhận diện bảng giá · " + cache.ReusedReads + " ảnh trùng");
             if (fastPanel != null)
