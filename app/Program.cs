@@ -95,6 +95,8 @@ internal sealed class TapWindow : Form
     private Bitmap image;
     private ShopSlot[] shopPreviewSlots;
     private (WheatSalePanel Panel, Size Size) lastSalePanel;
+    private (WheatSalePanel Panel, Size Size) learnedWheatListing;
+    private int reusedWheatListings;
     private AdbSaleCapture saleCapture = new AdbSaleCapture();
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
@@ -135,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v76";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v77";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -857,6 +859,8 @@ internal sealed class TapWindow : Form
         fastSaleChecks = 0;
         saleFrameMisses = 0;
         consecutiveSaleReadMisses.Clear();
+        learnedWheatListing = default;
+        reusedWheatListings = 0;
         usbCaptureMode = UsbCaptureMode.Raw;
         scrcpyPriceMisses = 0;
         savedPriceSamples = false;
@@ -869,7 +873,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V76 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V77 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -898,6 +902,7 @@ internal sealed class TapWindow : Form
                     status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
                 if (saleFrameMisses > 0) status.Text += " Chuyển sang ảnh ADB " + saleFrameMisses + " lần.";
                 else if (fastSaleChecks == 0) status.Text += " Dùng ảnh ADB.";
+                if (reusedWheatListings > 0) status.Text += " Dùng mẫu bán " + reusedWheatListings + " lô.";
                 ShowSaleLotTimes(elapsed.Elapsed);
             }
         }
@@ -1324,6 +1329,27 @@ internal sealed class TapWindow : Form
     private async Task<byte[]> PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
         CancellationToken token, bool captureAfter = true)
     {
+        var opened = screen;
+        var useLearnedListing = !captureAfter && saleRawCaptureDevice == serial && opened.Panel.IsNewListing &&
+            opened.Panel.HasBatchStock;
+        if (useLearnedListing && learnedWheatListing.Panel != null && learnedWheatListing.Size == screen.Size &&
+            SameWheatListing(learnedWheatListing.Panel, opened.Panel))
+        {
+            var session = await GetSaleTapSession(serial, token);
+            if (session != null)
+            {
+                var panel = screen.Panel;
+                var scan = new Size(WheatSaleDetector.ScanWidth, ScanHeight(screen.Size, WheatSaleDetector.ScanWidth));
+                var clock = Stopwatch.StartNew();
+                status.Text = prefix + "Đang bán theo mẫu 10 lúa, 1 xu…";
+                await session.TapWheatListing(ScanPointToPhone(panel.WheatItem.Value, screen.Size, scan),
+                    ScanPointToPhone(panel.LowerPrice, screen.Size, scan), ScanPointToPhone(panel.Publish, screen.Size, scan), token);
+                reusedWheatListings++;
+                saleLog?.Write("ADB dùng mẫu · chọn lúa, đặt giá thấp nhất và đưa ra bán", clock);
+                return null;
+            }
+        }
+
         if (!screen.Panel.WheatSelected)
         {
             if (!screen.Panel.WheatItem.HasValue)
@@ -1339,6 +1365,7 @@ internal sealed class TapWindow : Form
             screen = await WaitForSalePanel(serial, screen.Size, token, requireWheat: true, adbOnly: true);
         }
         RequireWheat(screen.Panel);
+        var canLearn = useLearnedListing && screen.Panel.CanPublishTenWheat && SameSaleControls(opened.Panel, screen.Panel);
 
         status.Text = prefix + "Đang kiểm tra số lượng 10 lúa…";
         for (var i = 0; i < 9 && !screen.Panel.QuantityTen && screen.Panel.CanIncreaseQuantity; i++)
@@ -1361,6 +1388,21 @@ internal sealed class TapWindow : Form
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
         if (!screen.Panel.PriceOne && screen.Panel.CanLowerPrice)
         {
+            if (canLearn && learnedWheatListing.Panel == null)
+            {
+                var clock = Stopwatch.StartNew();
+                await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);
+                screen = await WaitForSalePanel(serial, screen.Size, token, afterAdjustment: true, preferFastUsb: true,
+                    requireOneCoin: true);
+                var captured = await PublishSalePanel(serial, screen, prefix,
+                    "Đã xác nhận mẫu 10 lúa, 1 xu · bấm Đưa ra bán", token, captureAfter);
+                if (SameSaleControls(opened.Panel, screen.Panel))
+                {
+                    learnedWheatListing = opened;
+                    saleLog?.Write("Đã kiểm tra và lưu mẫu bán trong lượt này", clock);
+                }
+                return captured;
+            }
             if (!captureAfter && saleRawCaptureDevice == serial)
             {
                 var session = await GetSaleTapSession(serial, token);
@@ -1394,8 +1436,25 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Chưa xác nhận được Lúa mì, số lượng 10 và giá 1 xu cùng lúc.");
         }
 
-        return await PublishSalePanel(serial, screen, prefix, "Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán", token, captureAfter);
+        var result = await PublishSalePanel(serial, screen, prefix, "Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán", token, captureAfter);
+        if (canLearn && learnedWheatListing.Panel == null && SameSaleControls(opened.Panel, screen.Panel))
+        {
+            learnedWheatListing = opened;
+            saleLog?.Write("Đã kiểm tra và lưu mẫu bán trong lượt này");
+        }
+        return result;
     }
+
+    private static bool SameWheatListing(WheatSalePanel previous, WheatSalePanel current) =>
+        previous.WheatItem.HasValue && current.WheatItem.HasValue &&
+        NearSaleControl(previous.WheatItem.Value, current.WheatItem.Value) && SameSaleControls(previous, current);
+
+    private static bool SameSaleControls(WheatSalePanel previous, WheatSalePanel current) =>
+        NearSaleControl(previous.LowerPrice, current.LowerPrice) && NearSaleControl(previous.Publish, current.Publish) &&
+        NearSaleControl(previous.QuantityPlus, current.QuantityPlus);
+
+    private static bool NearSaleControl(Point previous, Point current) =>
+        Math.Abs(previous.X - current.X) <= 3 && Math.Abs(previous.Y - current.Y) <= 3;
 
     private async Task<byte[]> PublishSalePanel(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
         string logMessage, CancellationToken token, bool captureAfter)
@@ -1477,7 +1536,7 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
         bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false,
-        bool allowMissingPanel = false, bool preferFastUsb = false)
+        bool allowMissingPanel = false, bool preferFastUsb = false, bool requireOneCoin = false)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
@@ -1497,8 +1556,6 @@ internal sealed class TapWindow : Form
                 savedScrcpySample = TrySavePriceSample(frame, panel, expectedSize, "price-scrcpy.png");
         }
 
-        bool IsNewPanel(WheatSalePanel panel) => !panel.WheatSelected && !panel.PublishEnabled && panel.WheatItem.HasValue;
-
         if (!adbOnly)
         {
             var probes = 0;
@@ -1507,7 +1564,8 @@ internal sealed class TapWindow : Form
                 requirePublishReady ? SaleReadStep.PreparePublish : requireWheat ? SaleReadStep.SelectWheat : SaleReadStep.OpenPanel;
             bool Confirm(WheatSalePanel panel)
             {
-                if (requireNewPanel) return IsNewPanel(panel);
+                if (requireNewPanel) return panel.IsNewListing;
+                if (requireOneCoin) return panel.CanPublish;
                 if (requirePublishReady) return panel.CanPublishTenWheat;
                 if (afterAdjustment) return panel.CanPublish;
                 if (fastSelection) return panel.CanContinueAfterSelectingWheat;
@@ -1563,7 +1621,12 @@ internal sealed class TapWindow : Form
                 if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
                 if (requireNewPanel)
                 {
-                    if (IsNewPanel(screen.Panel)) return screen;
+                    if (screen.Panel.IsNewListing) return screen;
+                    continue;
+                }
+                if (requireOneCoin)
+                {
+                    if (screen.Panel.CanPublish) return screen;
                     continue;
                 }
                 if (requirePublishReady)
@@ -1596,6 +1659,8 @@ internal sealed class TapWindow : Form
             }
         }
         if (requireNewPanel || allowMissingPanel) return default;
+        if (requireOneCoin)
+            throw new InvalidOperationException("Chưa xác nhận được giá 1 xu để lưu mẫu bán. Anh kiểm tra ô đang mở.");
         if (requirePublishReady || fastSelection)
             throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity

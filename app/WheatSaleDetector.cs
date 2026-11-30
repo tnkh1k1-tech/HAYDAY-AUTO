@@ -12,6 +12,7 @@ internal sealed class WheatSalePanel
     public Point PriceMinus { get; set; }
     public Point LowerPrice { get; set; }
     public Point? WheatItem { get; set; }
+    public bool HasBatchStock { get; set; }
     public bool WheatSelected { get; set; }
     public bool QuantityTen { get; set; }
     public bool PriceOne { get; set; }
@@ -22,6 +23,7 @@ internal sealed class WheatSalePanel
     public bool HasReadableQuantity => QuantityTen || CanIncreaseQuantity;
     public bool CanPublishTenWheat => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity;
     public bool CanPublish => CanPublishTenWheat && PriceOne;
+    public bool IsNewListing => !WheatSelected && !PublishEnabled && WheatItem.HasValue;
     public bool CanContinueAfterSelectingWheat => WheatSelected &&
         ((!QuantityTen && CanIncreaseQuantity) || (CanPublishTenWheat && (PriceOne || CanLowerPrice || CanDecreasePrice)));
 }
@@ -127,6 +129,7 @@ internal static partial class WheatSaleDetector
         var samples = layout.WithCachedCoordinates();
         var selected = frame.Match(samples, WheatTitle, 0, 0, out _, minimumScore: .88) >= .88;
         if (selectedOnly && !selected) return null;
+        var wheat = selected ? null : FindWheatItem(frame, samples);
         return new WheatSalePanel {
             Layout = layout,
             Publish = layout.At(581, 449),
@@ -141,22 +144,23 @@ internal static partial class WheatSaleDetector
             CanDecreasePrice = frame.IsGoldButton(samples, 506, 212),
             CanLowerPrice = frame.IsGoldButton(samples, 547, 257),
             PublishEnabled = frame.IsGoldButton(samples, 581, 450),
-            WheatItem = selected ? (Point?)null : FindWheatItem(frame, samples)
+            WheatItem = wheat.HasValue ? layout.At(190 + wheat.Value.X, 129 + wheat.Value.Y) : (Point?)null,
+            HasBatchStock = wheat.HasValue && frame.HasThreeStockDigits(samples, wheat.Value)
         };
     }
 
     private static Point? FindWheatItem(SaleFrame frame, Transform layout)
     {
-        var matches = new List<Tuple<Point, double>>();
+        var matches = new List<(Point Offset, double Score)>();
         foreach (var y in new[] { 0, 80, 161, 243, 320 })
         foreach (var x in new[] { 0, 100, 202 })
         {
             var score = frame.Match(layout, WheatItem, x, y, out _, minimumScore: .85);
-            if (score >= .85) matches.Add(Tuple.Create(layout.At(190 + x, 129 + y), score));
+            if (score >= .85) matches.Add((new Point(x, y), score));
         }
-        var best = matches.OrderByDescending(match => match.Item2).Take(2).ToArray();
-        return best.Length == 0 || (best.Length == 2 && best[0].Item2 - best[1].Item2 < .05)
-            ? (Point?)null : best[0].Item1;
+        var best = matches.OrderByDescending(match => match.Score).Take(2).ToArray();
+        return best.Length == 0 || (best.Length == 2 && best[0].Score - best[1].Score < .05)
+            ? (Point?)null : best[0].Offset;
     }
 
     private static IEnumerable<Rectangle> CloseButtonCandidates(byte[] rgb, int width, int height, CancellationToken token)
@@ -306,6 +310,49 @@ internal static partial class WheatSaleDetector
             IsGoldButton(map, 581, 450) || HasButtonColor(map, 581, 450, Gray);
 
         public bool IsGoldButton(Transform map, int x, int y) => HasButtonColor(map, x, y, Gold);
+
+        public bool HasThreeStockDigits(Transform map, Point item)
+        {
+            // A clearly visible three-digit stock count gives room for a full 10-wheat lot.
+            // The stock uses white digits over a cream panel. Narrow highlights on the icon are ignored.
+            var digits = 0;
+            var first = -1;
+            var top = 0;
+            var bottom = 0;
+            for (var x = 151; x <= 241; x++)
+            {
+                var start = 157;
+                var end = 129;
+                for (var y = 130; x < 241 && y <= 156; y++)
+                {
+                    var pixel = map.At(x + item.X, y + item.Y);
+                    if (!bounds.Contains(pixel)) continue;
+                    var i = 3 * ((pixel.Y - bounds.Top) * bounds.Width + pixel.X - bounds.Left);
+                    if (rgb[i] < 233 || rgb[i + 1] < 233 || rgb[i + 2] < 233) continue;
+                    start = Math.Min(start, y);
+                    end = y;
+                }
+
+                if (end > start)
+                {
+                    if (first < 0)
+                    {
+                        first = x;
+                        top = start;
+                        bottom = end;
+                    }
+                    top = Math.Min(top, start);
+                    bottom = Math.Max(bottom, end);
+                    continue;
+                }
+
+                var width = x - first;
+                if (first >= 0 && width >= 5 && width <= 19 && top <= 138 && bottom >= 150 &&
+                    bottom - top >= 17) digits++;
+                first = -1;
+            }
+            return digits >= 3;
+        }
 
         public bool IsPriceOne(Transform map)
         {

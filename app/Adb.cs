@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -165,6 +166,10 @@ internal static class Adb
 
         public Task TapPair(int firstX, int firstY, int secondX, int secondY, CancellationToken token) =>
             SendTaps(TapCommand(firstX, firstY) + " && " + TapCommand(secondX, secondY), token);
+
+        public Task TapWheatListing(Point wheat, Point lower, Point publish, CancellationToken token) =>
+            SendTaps(TapCommand(wheat.X, wheat.Y) + " && sleep 0.12 && " + TapCommand(lower.X, lower.Y) +
+                " && sleep 0.09 && " + TapCommand(publish.X, publish.Y), token);
 
         private string TapCommand(int x, int y) => string.Format(CultureInfo.InvariantCulture,
             "{0} tap {1} {2} >/dev/null 2>&1", input, x, y);
