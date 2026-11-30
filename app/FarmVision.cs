@@ -19,7 +19,7 @@ internal sealed class FarmFrame
 
 internal sealed class FarmHarvestPlan
 {
-    public FarmHarvestPlan(Rectangle[] areas, Point start, Point[] sweep = null)
+    public FarmHarvestPlan(Rectangle[] areas, Point start, Point[] sweep)
     {
         Areas = areas;
         Start = start;
@@ -41,9 +41,9 @@ internal static class FarmVision
         var width = frame.Size.Width;
         var height = frame.Size.Height;
         // The outer bands contain game buttons and can move the view during a drag.
-        var area = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 94 / 100, height * 83 / 100);
-        var main = Rectangle.FromLTRB(area.Left, area.Top, width * 87 / 100, height * 88 / 100);
-        var bottomStrip = Rectangle.FromLTRB(width * 22 / 100, main.Bottom, width * 58 / 100, height * 95 / 100);
+        var area = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 97 / 100, height * 83 / 100);
+        var main = Rectangle.FromLTRB(area.Left, area.Top, width * 90 / 100, height * 88 / 100);
+        var bottomStrip = Rectangle.FromLTRB(width * 22 / 100, main.Bottom, width * 69 / 100, height * 95 / 100);
         var scan = Rectangle.Union(area, Rectangle.Union(main, bottomStrip));
         var mask = new bool[width * height];
         for (var y = scan.Top; y < scan.Bottom; y++)
@@ -55,7 +55,6 @@ internal static class FarmVision
         }
 
         var queue = new int[mask.Length];
-        var fields = new List<Rectangle>();
         FarmHarvestPlan largestSweep = null;
         var largestCount = 0;
         for (var y = scan.Top; y < scan.Bottom; y++)
@@ -84,28 +83,25 @@ internal static class FarmVision
             }
 
             var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
-            if (count > largestCount && count >= width * height / 20 && box.Width >= width / 5 && box.Height >= height / 5 &&
-                count >= box.Width * box.Height * .45)
-            {
-                var sweep = PlanSweep(frame, box, queue, count, main, bottomStrip);
-                if (sweep != null)
-                {
-                    largestSweep = sweep;
-                    largestCount = count;
-                }
-            }
-            if (box.Left > area.Left && box.Right < area.Right && box.Top > area.Top && box.Bottom < area.Bottom &&
-                box.Width >= 9 && box.Height >= 8 && box.Width < width / 4 && box.Height < height / 3 &&
-                box.Width <= box.Height * 2.3 && box.Height <= box.Width * 2.3 &&
-                count >= box.Width * box.Height * .52 && HasFieldSurroundings(frame, box)) fields.Add(box);
+            if (count <= largestCount) continue;
+            var broad = count >= width * height / 20 && box.Width >= width / 5 && box.Height >= height / 5 &&
+                count >= box.Width * box.Height * .45;
+            var plausibleShape = count >= 650 || (box.Width < width / 4 && box.Height < height / 3 &&
+                box.Width <= box.Height * 2.9 && box.Height <= box.Width * 2.3);
+            var compact = box.Left > area.Left && box.Top > area.Top &&
+                count >= 40 && box.Width >= 8 && box.Height >= 7 && plausibleShape && count >= box.Width * box.Height * .50 &&
+                HasFieldSurroundings(frame, box) && IsDenseWheat(frame, queue, count);
+            if (!broad && !compact) continue;
+            var sweep = PlanSweep(frame, box, queue, count, bottomStrip, broad);
+            if (sweep == null) continue;
+            largestSweep = sweep;
+            largestCount = count;
         }
-        if (largestSweep != null) return largestSweep;
-        var areas = fields.OrderByDescending(box => box.Width * box.Height).ToArray();
-        return areas.Length == 0 ? null : new FarmHarvestPlan(areas, Center(areas[0]));
+        return largestSweep;
     }
 
     private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count,
-        Rectangle main, Rectangle bottomStrip)
+        Rectangle bottomStrip, bool broad)
     {
         var width = frame.Size.Width;
         var rows = new (int Left, int Right, int Count)[box.Height];
@@ -113,7 +109,6 @@ internal static class FarmVision
         {
             var y = component[i] / width;
             var x = component[i] % width;
-            if (!main.Contains(x, y) && !bottomStrip.Contains(x, y)) continue;
             var row = y - box.Top;
             var previous = rows[row];
             rows[row] = previous.Count == 0 ? (x, x, 1) :
@@ -121,20 +116,23 @@ internal static class FarmVision
         }
 
         var rowsToSweep = new List<(int Y, int Left, int Right)>();
-        for (var y = box.Top + 4; y < box.Bottom - 3; y += 10)
+        var inset = broad ? 4 : 2;
+        for (var y = box.Top + inset; y < box.Bottom - inset; y += broad ? 10 : 5)
         {
             var row = rows[y - box.Top];
             var span = row.Right - row.Left + 1;
-            if (span >= 18 && row.Count >= span * .8) rowsToSweep.Add((y, row.Left + 3, row.Right - 3));
+            if (span >= (broad ? 18 : 6) && row.Count >= span * .8)
+                rowsToSweep.Add((y, row.Left + inset - 1, row.Right - inset + 1));
         }
-        if (rowsToSweep.Count < 4) return null;
+        if (rowsToSweep.Count < (broad ? 4 : 1)) return null;
 
         var middle = rowsToSweep[rowsToSweep.Count / 2];
         var center = (middle.Left + middle.Right) / 2;
         var startX = Enumerable.Range(middle.Left, middle.Right - middle.Left + 1)
             .Where(x => IsGold(frame.Pixels, 3 * (middle.Y * width + x)))
-            .OrderBy(x => Math.Abs(x - center)).First();
-        var start = new Point(startX, middle.Y);
+            .OrderBy(x => Math.Abs(x - center)).Select(x => (int?)x).FirstOrDefault();
+        if (!startX.HasValue) return null;
+        var start = new Point(startX.Value, middle.Y);
         var path = new List<Point>();
         for (var i = 0; i < rowsToSweep.Count; i++)
         {
@@ -147,6 +145,7 @@ internal static class FarmVision
             path.Add(new Point(i % 2 == 0 ? row.Left : row.Right, row.Y));
             path.Add(new Point(i % 2 == 0 ? row.Right : row.Left, row.Y));
         }
+        if (!broad) path.Insert(0, start);
         return new FarmHarvestPlan(new[] { box }, start, path.ToArray());
     }
 
@@ -168,8 +167,12 @@ internal static class FarmVision
 
     public static Point Center(Rectangle box) => new Point(box.Left + box.Width / 2, box.Top + box.Height / 2);
 
-    public static bool WasHarvested(FarmFrame before, FarmFrame after, Rectangle crop) =>
-        before.Size == after.Size && CountGold(before, crop) > 0 && CountGold(after, crop) * 3 <= CountGold(before, crop) * 2;
+    public static bool WasHarvested(FarmFrame before, FarmFrame after, Rectangle crop)
+    {
+        if (before.Size != after.Size) return false;
+        var previous = CountGold(before, crop);
+        return previous >= 25 && previous - CountGold(after, crop) >= Math.Min(80, (previous + 2) / 3);
+    }
 
     public static bool SameView(FarmFrame before, FarmFrame after, Rectangle[] harvestedAreas)
     {
@@ -266,7 +269,25 @@ internal static class FarmVision
             var b = frame.Pixels[index + 2];
             if (g >= 65 && g - b >= 24 && g >= r * .86 && !IsGold(frame.Pixels, index)) terrain++;
         }
-        return terrain * 100 >= total * 28;
+        return terrain * 100 >= total * 15;
+    }
+
+    private static bool IsDenseWheat(FarmFrame frame, int[] component, int count)
+    {
+        var width = frame.Size.Width;
+        var bright = 0;
+        var dense = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var index = component[i];
+            if (frame.Pixels[index * 3 + 2] <= 72) bright++;
+            var surrounded = true;
+            for (var dy = -1; dy <= 1 && surrounded; dy++)
+            for (var dx = -1; dx <= 1 && surrounded; dx++)
+                surrounded = IsGold(frame.Pixels, (index + dy * width + dx) * 3);
+            if (surrounded) dense++;
+        }
+        return bright * 100 >= count * 78 && dense * 100 >= count * 56;
     }
 
     private static int CountGold(FarmFrame frame, Rectangle area)

@@ -6,18 +6,18 @@ using System.Threading;
 
 internal sealed class FarmPlantingPlan
 {
-    public FarmPlantingPlan(Point[] starts, Point[] sweep, Point[] samples, Rectangle[] areas)
+    public FarmPlantingPlan(Point[] starts, Point[] sweep, Rectangle[] areas, bool[] soil)
     {
         Starts = starts;
         Sweep = sweep;
-        Samples = samples;
         Areas = areas;
+        Soil = soil;
     }
 
     public Point[] Starts { get; }
     public Point[] Sweep { get; }
-    public Point[] Samples { get; }
     public Rectangle[] Areas { get; }
+    public bool[] Soil { get; }
 }
 
 internal static class FarmPlantingVision
@@ -48,7 +48,7 @@ internal static class FarmPlantingVision
     {
         var width = frame.Size.Width;
         var height = frame.Size.Height;
-        var search = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 88 / 100, height * 93 / 100);
+        var search = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 93 / 100, height * 94 / 100);
         var soil = new bool[width * height];
         for (var y = search.Top; y < search.Bottom; y++)
         {
@@ -107,20 +107,165 @@ internal static class FarmPlantingVision
                 bestPlan = plan;
             }
         }
-        return bestPlan;
+        return Combine(frame.Size, bestPlan, PlanTilledStrips(frame, token), token);
     }
 
-    private static FarmPlantingPlan PlanRows(Size size, bool[] plantingSoil, Rectangle[] areas, CancellationToken token)
+    private static FarmPlantingPlan PlanTilledStrips(FarmFrame frame, CancellationToken token)
+    {
+        var width = frame.Size.Width;
+        var height = frame.Size.Height;
+        var search = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 90 / 100, height * 86 / 100);
+        var soil = new bool[width * height];
+        var ridges = new bool[soil.Length];
+        for (var y = search.Top; y < search.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = search.Left; x < search.Right; x++)
+            {
+                var i = (y * width + x) * 3;
+                soil[i / 3] = IsTilledColor(frame.Pixels, i);
+                if (!soil[i / 3] || !IsTilledColor(frame.Pixels, i + width * 3)) continue;
+                var contrast = Math.Abs(frame.Pixels[i] - frame.Pixels[i + width * 3]);
+                ridges[i / 3] = contrast >= 12 && contrast <= 39;
+            }
+        }
+        var mask = new bool[soil.Length];
+        for (var y = search.Top; y < search.Bottom; y++)
+        for (var x = search.Left; x < search.Right; x++)
+            mask[y * width + x] = Neighborhood(soil, width, x, y, 2) >= 16 && Neighborhood(ridges, width, x, y, 2) >= 7;
+        return PlanPatches(frame.Size, mask, minimumPixels: 85, token: token);
+    }
+
+    public static FarmPlantingPlan Combine(Size size, FarmPlantingPlan first, FarmPlantingPlan second, CancellationToken token)
+    {
+        if (first == null || second == null) return first ?? second;
+        var soil = new bool[first.Soil.Length];
+        for (var i = 0; i < soil.Length; i++) soil[i] = first.Soil[i] || second.Soil[i];
+        var extra = PlanRemainingMask(size, second.Soil, first.Soil, token);
+        if (extra == null) return first;
+        return new FarmPlantingPlan(first.Starts.Concat(extra.Starts).Distinct().ToArray(),
+            first.Sweep.Concat(extra.Sweep).ToArray(), first.Areas.Concat(extra.Areas).ToArray(), soil);
+    }
+
+    public static FarmPlantingPlan PlanRemaining(FarmFrame current, FarmPlantingPlan original, CancellationToken token)
+    {
+        var soil = new bool[original.Soil.Length];
+        for (var i = 0; i < soil.Length; i++) soil[i] = original.Soil[i] && IsSoil(current.Pixels, i * 3);
+        return PlanRemainingMask(current.Size, soil, null, token);
+    }
+
+    private static FarmPlantingPlan PlanRemainingMask(Size size, bool[] soil, bool[] covered, CancellationToken token)
+    {
+        var width = size.Width;
+        var dense = new bool[soil.Length];
+        for (var y = 3; y < size.Height - 3; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = 3; x < width - 3; x++)
+            {
+                var i = y * width + x;
+                dense[i] = soil[i] && (covered == null || !covered[i]) && Neighborhood(soil, width, x, y) >= 7;
+            }
+        }
+        return PlanPatches(size, dense, minimumPixels: 12, token: token);
+    }
+
+    public static FarmPlantingPlan MovePlan(FarmPlantingPlan plan, Size size, Point offset)
+    {
+        if (offset.IsEmpty) return plan;
+        var bounds = new Rectangle(Point.Empty, size);
+        var touchable = Rectangle.Inflate(bounds, -4, -4);
+        var soil = new bool[plan.Soil.Length];
+        var footprint = bounds;
+        footprint.Offset(offset);
+        var copied = Rectangle.Intersect(bounds, footprint);
+        for (var y = copied.Top; y < copied.Bottom; y++)
+            Array.Copy(plan.Soil, (y - offset.Y) * size.Width + copied.Left - offset.X,
+                soil, y * size.Width + copied.Left, copied.Width);
+        var starts = plan.Starts.Select(point => FarmViewAlignment.Move(point, offset)).Where(touchable.Contains).ToArray();
+        var sweep = plan.Sweep.Select(point => FarmViewAlignment.Move(point, offset)).Select(point =>
+            new Point(Math.Max(touchable.Left, Math.Min(touchable.Right - 1, point.X)),
+                Math.Max(touchable.Top, Math.Min(touchable.Bottom - 1, point.Y)))).ToArray();
+        return new FarmPlantingPlan(starts, sweep, FarmViewAlignment.MoveAreas(plan.Areas, offset, bounds), soil);
+    }
+
+    private static FarmPlantingPlan PlanPatches(Size size, bool[] mask, int minimumPixels, CancellationToken token)
+    {
+        var width = size.Width;
+        var pending = (bool[])mask.Clone();
+        var eligible = new bool[mask.Length];
+        var queue = new int[mask.Length];
+        var areas = new List<Rectangle>();
+        var targets = new List<Point>();
+        var tail = 0;
+        void Add(int i)
+        {
+            if (!pending[i]) return;
+            pending[i] = false;
+            queue[tail++] = i;
+        }
+        for (var y = 3; y < size.Height - 3; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var x = 3; x < width - 3; x++)
+            {
+                if (!pending[y * width + x]) continue;
+                tail = 0;
+                Add(y * width + x);
+                var left = x;
+                var top = y;
+                var right = x;
+                var bottom = y;
+                for (var head = 0; head < tail; head++)
+                {
+                    var i = queue[head];
+                    left = Math.Min(left, i % width);
+                    right = Math.Max(right, i % width);
+                    top = Math.Min(top, i / width);
+                    bottom = Math.Max(bottom, i / width);
+                    Add(i - 1);
+                    Add(i + 1);
+                    Add(i - width);
+                    Add(i + width);
+                }
+                if (tail < minimumPixels || right - left < 3 || bottom - top < 3) continue;
+                var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+                var center = FarmVision.Center(box);
+                var distance = int.MaxValue;
+                var strength = 0;
+                var target = center;
+                for (var n = 0; n < tail; n++)
+                {
+                    var i = queue[n];
+                    eligible[i] = true;
+                    var point = new Point(i % width, i / width);
+                    var away = Math.Abs(point.X - center.X) + Math.Abs(point.Y - center.Y);
+                    var density = Neighborhood(mask, width, point.X, point.Y, radius: 2);
+                    if (density < strength || (density == strength && away >= distance)) continue;
+                    distance = away;
+                    strength = density;
+                    target = point;
+                }
+                areas.Add(box);
+                targets.Add(target);
+            }
+        }
+        return areas.Count == 0 ? null : PlanRows(size, eligible, areas.ToArray(), token, targets);
+    }
+
+    private static FarmPlantingPlan PlanRows(Size size, bool[] plantingSoil, Rectangle[] areas, CancellationToken token,
+        List<Point> patchTargets = null)
     {
         var width = size.Width;
         var height = size.Height;
         var rows = new List<(int Y, int Left, int Right)>();
         var lowerEdge = height * 88 / 100;
-        for (var y = height * 7 / 100 + 4; y < height * 95 / 100; y += 8)
+        var spacing = patchTargets == null ? 8 : 4;
+        for (var y = height * 7 / 100 + 3; y < height * 95 / 100; y += spacing)
         {
             token.ThrowIfCancellationRequested();
             var left = y < lowerEdge ? width * 11 / 100 : width * 22 / 100;
-            var right = y < lowerEdge ? width * 87 / 100 : width * 58 / 100;
+            var right = y < height * 83 / 100 ? width * 97 / 100 : y < lowerEdge ? width * 90 / 100 : width * 69 / 100;
             var first = -1;
             var last = -1;
             for (var x = left; x <= right; x++)
@@ -136,8 +281,6 @@ internal static class FarmPlantingVision
                 first = -1;
             }
         }
-        if (rows.Count == 0) return null;
-
         var corners = new List<Point>();
         var samples = new List<Point>();
         var rowNumber = 0;
@@ -147,7 +290,7 @@ internal static class FarmPlantingVision
             if (corners.Count > 0 && corners.Last().Y < lowerEdge && row.Key >= lowerEdge)
             {
                 var from = corners.Last();
-                corners.Add(new Point(Math.Max(width * 22 / 100, Math.Min(width * 58 / 100 - 1, from.X)), from.Y));
+                corners.Add(new Point(Math.Max(width * 22 / 100, Math.Min(width * 69 / 100 - 1, from.X)), from.Y));
             }
             foreach (var run in reverse ? row.Reverse() : row)
             {
@@ -155,6 +298,15 @@ internal static class FarmPlantingVision
                 corners.Add(new Point(reverse ? run.Left : run.Right, run.Y));
                 for (var x = run.Left; x <= run.Right; x += 6)
                     if (plantingSoil[run.Y * width + x]) samples.Add(new Point(x, run.Y));
+            }
+        }
+        if (patchTargets != null)
+        {
+            foreach (var point in patchTargets)
+            {
+                if (samples.Any(sample => Math.Abs(sample.X - point.X) <= 4 && Math.Abs(sample.Y - point.Y) <= 3)) continue;
+                corners.Add(point);
+                samples.Add(point);
             }
         }
         if (samples.Count == 0) return null;
@@ -173,7 +325,7 @@ internal static class FarmPlantingVision
         }
         if (starts.Count == 0)
             starts.Add(samples.OrderBy(point => Math.Abs(point.X - marker.X) + Math.Abs(point.Y - marker.Y)).First());
-        return new FarmPlantingPlan(starts.ToArray(), corners.ToArray(), samples.ToArray(), areas);
+        return new FarmPlantingPlan(starts.ToArray(), corners.ToArray(), areas, plantingSoil);
     }
 
     public static bool IsPlantingTarget(FarmFrame frame, Point point)
@@ -257,12 +409,6 @@ internal static class FarmPlantingVision
         return soil >= 4 && sprouts >= Math.Max(2, (soil + 3) / 4);
     }
 
-    public static bool WasPlanted(FarmFrame empty, FarmFrame current, FarmPlantingPlan plan)
-    {
-        var changed = plan.Samples.Count(point => IsSprouted(empty, current, point));
-        return changed * 100 >= plan.Samples.Length * 65;
-    }
-
     public static (Point Previous, Rectangle SeedArea, bool FirstDot, int Spacing)? FindPicker(FarmFrame frame, Point selected,
         CancellationToken token)
     {
@@ -331,6 +477,14 @@ internal static class FarmPlantingVision
         var b = pixels[i + 2];
         return r >= 85 && r <= 228 && g >= 39 && r - g >= 26 && g - b >= 10 && r - b >= 42 && g <= r * .8 &&
             !FarmVision.IsGold(pixels, i);
+    }
+
+    private static bool IsTilledColor(byte[] pixels, int i)
+    {
+        var r = pixels[i];
+        var g = pixels[i + 1];
+        var b = pixels[i + 2];
+        return r >= 113 && r <= 210 && g >= 45 && g <= 106 && b <= 67 && g - b >= 11 && g <= r * .59;
     }
 
     private static int RingScore(FarmFrame frame, int x, int y, int radius)
