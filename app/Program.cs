@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v58";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v59";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -634,13 +634,13 @@ internal sealed class TapWindow : Form
 
     private async Task<ShopSnapshot> ScanShop(string serial, ShopSlot previousSlot, CancellationToken token,
         bool showPreview = false, ShopSlotState searchingFor = ShopSlotState.Empty, byte[] captured = null,
-        bool confirmOnly = false)
+        bool confirmOnly = false, ShopSnapshot previousView = null)
     {
         using (var frame = await CaptureBitmap(serial, token, captured))
         {
             var scanClock = saleLog == null ? null : Stopwatch.StartNew();
             var snapshot = await Task.Run(() => ReadShopSlots(frame, previousSlot, showPreview, searchingFor, token,
-                confirmOnly: confirmOnly), token);
+                confirmOnly: confirmOnly, previousView: previousView), token);
             if (saleLog != null)
                 saleLog.Write("Đọc ô quầy từ ADB · " + snapshot.Slots.Length + " ô" +
                     (confirmOnly && previousSlot != null
@@ -658,7 +658,7 @@ internal sealed class TapWindow : Form
 
     private static ShopSnapshot ReadShopSlots(Bitmap frame, ShopSlot previousSlot, bool showPreview,
         ShopSlotState searchingFor, CancellationToken token, Size? phoneSize = null, bool quickOnly = false,
-        bool confirmOnly = false, byte[] normalPixels = null)
+        bool confirmOnly = false, byte[] normalPixels = null, ShopSnapshot previousView = null)
     {
         var screen = phoneSize ?? frame.Size;
         var pixels = normalPixels == null ? ReadBgra(frame, token) : null;
@@ -668,8 +668,16 @@ internal sealed class TapWindow : Form
         var collecting = searchingFor == ShopSlotState.Sold;
         if (!showPreview && previousSlot != null)
         {
-            if (quickOnly && !ShopSlotDetector.ShowsListing(normalPixels, normal.Width, normal.Height, previousSlot, token))
-                return null;
+            if (quickOnly || previousView?.GridComplete == true)
+            {
+                var listing = ShopSlotDetector.FindListing(normalPixels, normal, previousSlot, token);
+                if (listing == null && quickOnly) return null;
+                if (listing != null && previousView != null)
+                {
+                    var updated = previousView.TryUpdateListing(screen, normal, normalPixels, previousSlot, listing);
+                    if (updated != null) return updated;
+                }
+            }
             var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
                 .Where(slot => ShopSlotDetector.CanTouch(slot, normal)).ToArray();
             var nearbyView = new ShopSnapshot(screen, nearby, normal, normalPixels);
@@ -813,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V58 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V59 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -948,9 +956,9 @@ internal sealed class TapWindow : Form
     }
 
     private Task<ShopSnapshot> TryReadSaleShop(Size size, ShopSlot previous, Func<ShopSnapshot, bool> confirmed,
-        CancellationToken token, ShopSlotState searchingFor = ShopSlotState.Empty) => TryReadSaleScreen(size,
+        CancellationToken token, ShopSlotState searchingFor = ShopSlotState.Empty, ShopSnapshot previousView = null) => TryReadSaleScreen(size,
             frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, token,
-                phoneSize: size, quickOnly: previous != null), token), confirmed, token,
+                phoneSize: size, quickOnly: previous != null, previousView: previousView), token), confirmed, token,
             maxAttempts: previous == null ? 2 : SaleFrameTimes.Length,
             step: previous == null ? (SaleReadStep?)null : SaleReadStep.ReturnToShop);
 
@@ -1054,11 +1062,11 @@ internal sealed class TapWindow : Form
         }
         return WheatSaleBatch.Run(
             ScanRemaining,
-            (slot, size, ct) => {
+            (slot, before, ct) => {
                 startingMisses = saleFrameMisses;
                 lotTime.Start();
                 saleLog?.Write("Lô " + lotNumber + (slot.State == ShopSlotState.Sold ? " · thu tiền và mở ô bán" : " · mở ô trống"));
-                return SellShopSlot(serial, slot, size, progress, Collected, ct);
+                return SellShopSlot(serial, slot, before, progress, Collected, ct);
             },
             count => {
                 saleLotTimes.Add((lotTime.Elapsed, saleFrameMisses - startingMisses, lotCollected));
@@ -1163,9 +1171,10 @@ internal sealed class TapWindow : Form
         return default;
     }
 
-    private async Task<ShopSnapshot> SellShopSlot(string serial, ShopSlot slot, Size size, Func<string> progress,
+    private async Task<ShopSnapshot> SellShopSlot(string serial, ShopSlot slot, ShopSnapshot before, Func<string> progress,
         Action reportCollected, CancellationToken token)
     {
+        var size = before.PhoneSize;
         var collect = slot.State == ShopSlotState.Sold;
         status.Text = progress() + (collect ? "Đang thu tiền và mở ô bán…" : "Đang mở ô trống tiếp theo…");
         if (collect)
@@ -1182,17 +1191,18 @@ internal sealed class TapWindow : Form
         var captured = await PublishWheat(serial, screen, prefix, token);
         if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
         saleLog?.Write("Kiểm tra quầy sau khi đăng");
-        return await ReadAfterListing(serial, slot, size, captured, token);
+        return await ReadAfterListing(serial, slot, before, captured, token);
     }
 
-    private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, Size size, byte[] captured,
+    private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, ShopSnapshot before, byte[] captured,
         CancellationToken token)
     {
         var clock = Stopwatch.StartNew();
-        var fast = await TryReadSaleShop(size, slot, snapshot => WheatSaleBatch.ConfirmsListing(snapshot, slot), token);
+        var fast = await TryReadSaleShop(before.PhoneSize, slot, snapshot => WheatSaleBatch.ConfirmsListing(snapshot, slot), token,
+            previousView: before);
         if (fast != null) return fast;
         if (captured == null) await WheatSaleBatch.WaitBeforeTransitionCheck(0, token, (int)clock.ElapsedMilliseconds);
-        return await ScanShop(serial, slot, token, captured: captured, confirmOnly: true);
+        return await ScanShop(serial, slot, token, captured: captured, confirmOnly: true, previousView: before);
     }
 
     private async Task<byte[]> PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,

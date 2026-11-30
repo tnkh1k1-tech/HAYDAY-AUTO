@@ -21,6 +21,33 @@ internal sealed class ShopSnapshot
     public Size ScanSize { get; }
     public byte[] Pixels { get; }
     public bool GridComplete { get; }
+
+    public ShopSnapshot TryUpdateListing(Size phoneSize, Size scanSize, byte[] currentPixels, ShopSlot target,
+        ShopSlot listing)
+    {
+        if (!GridComplete || PhoneSize != phoneSize || ScanSize != scanSize || Pixels == null || listing.State != ShopSlotState.Wheat ||
+            !ShopSlotDetector.IsSameSlot(target, listing)) return null;
+
+        var index = Array.IndexOf(Slots, target);
+        if (index < 0) return null;
+        var frame = new Rectangle(Point.Empty, scanSize);
+        for (var i = 0; i < Slots.Length; i++)
+        {
+            if (i == index) continue;
+            var slot = Slots[i];
+
+            var dx = (int)Math.Ceiling(70 * slot.Scale);
+            var dy = (int)Math.Ceiling(75 * slot.Scale);
+            var tile = Rectangle.Intersect(frame, Rectangle.FromLTRB(slot.Center.X - dx, slot.Center.Y - dy,
+                slot.Center.X + dx + 1, slot.Center.Y + dy + 1));
+            if (!ShopSweep.HasSettled(Pixels, currentPixels, scanSize.Width, tile)) return null;
+        }
+
+        var updated = (ShopSlot[])Slots.Clone();
+        updated[index] = listing;
+        var snapshot = new ShopSnapshot(phoneSize, updated, scanSize, currentPixels);
+        return snapshot.GridComplete ? snapshot : null;
+    }
 }
 
 internal static class WheatSaleBatch
@@ -34,7 +61,7 @@ internal static class WheatSaleBatch
     }
 
     public static async Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
-        Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> sell,
+        Func<ShopSlot, ShopSnapshot, CancellationToken, Task<ShopSnapshot>> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue,
         Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null)
@@ -63,7 +90,7 @@ internal static class WheatSaleBatch
                 return snapshot;
             }
 
-            var afterAction = await sell(slot, screenSize, token);
+            var afterAction = await sell(slot, snapshot, token);
             snapshot = await ConfirmListing(confirmScan, slot, screenSize, token, afterAction);
             confirmed.Add(slot);
             onListed?.Invoke(slot);
