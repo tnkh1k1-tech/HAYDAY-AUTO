@@ -277,7 +277,7 @@ internal static class FarmVision
         return pixels;
     }
 
-    private static bool IsGold(byte[] rgb, int index)
+    internal static bool IsGold(byte[] rgb, int index)
     {
         var r = rgb[index];
         var g = rgb[index + 1];
