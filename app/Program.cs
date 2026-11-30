@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v63";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v64";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -217,7 +217,7 @@ internal sealed class TapWindow : Form
         scanShop.Click += async (sender, args) => await Run(token => CheckShop(false, token));
         openEmptySlot.Click += async (sender, args) => await Run(token => CheckShop(true, token));
         sellWheat.Click += async (sender, args) => await Run(token => RunSale("Bán 10 lúa · 1 xu",
-            ct => SellWheat((int)saleRepeats.Value, ct), token));
+            ct => SellWheat((int)saleRepeats.Value, ct, advanceAfterTap: true), token));
         fillShop.Click += async (sender, args) => await Run(token => RunSale("Bán đến khi đầy", ct => SellWheat(null, ct), token));
         saveSalePreset.Click += (sender, args) => SavePreset(salePresetStore, "bán hàng");
         runSalePreset.Click += async (sender, args) => await Run(token => ReplayPreset(salePresetStore,
@@ -821,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V63 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V64 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -962,13 +962,13 @@ internal sealed class TapWindow : Form
             maxAttempts: previous == null ? 2 : SaleFrameTimes.Length,
             step: previous == null ? (SaleReadStep?)null : SaleReadStep.ReturnToShop);
 
-    private async Task SellWheat(int? lotLimit, CancellationToken token, ShopSnapshot verifiedShop = null)
+    private async Task SellWheat(int? lotLimit, CancellationToken token, ShopSnapshot verifiedShop = null, bool advanceAfterTap = false)
     {
         var serial = Device;
         var collected = 0;
         var completed = 0;
         var listed = new ShopListingHistory();
-        string Progress() => "Đã thu tiền " + collected + " ô · Đã đăng " + completed +
+        string Progress() => "Đã thu tiền " + collected + (advanceAfterTap ? " ô · Đã gửi lệnh đăng " : " ô · Đã đăng ") + completed +
             (lotLimit.HasValue ? "/" + lotLimit.Value : string.Empty) + " lô. ";
 
         status.Text = "Đang kiểm tra quầy bán lúa…";
@@ -987,22 +987,37 @@ internal sealed class TapWindow : Form
                 saleLog?.Write("Lô 1 · tiếp tục màn hình đang mở");
                 var started = Stopwatch.StartNew();
                 var misses = saleFrameMisses;
-                var captured = await PublishWheat(serial, (start.Panel, start.Size), Progress(), token);
-                bool HasListing(ShopSnapshot snapshot) => snapshot.Slots.Any(slot => slot.State != ShopSlotState.Empty);
-                view = await TryReadSaleShop(start.Size, null, HasListing, token, ShopSlotState.Sold);
-                for (var attempt = 0; view == null || !HasListing(view); attempt++)
+                var captured = await PublishWheat(serial, (start.Panel, start.Size), Progress(), token, captureAfter: !advanceAfterTap);
+                void CountFirstLot()
+                {
+                    completed++;
+                    saleLog?.Write(advanceAfterTap ? "Đã gửi lệnh đăng lô 1 · 10 lúa, 1 xu" : "Xác nhận đã đăng lô 1 · 10 lúa, 1 xu", started);
+                    saleLotTimes.Add((started.Elapsed, saleFrameMisses - misses, false));
+                }
+                if (advanceAfterTap)
+                {
+                    CountFirstLot();
+                    if (completed == lotLimit)
+                    {
+                        if (!closing) status.Text = Progress();
+                        return;
+                    }
+                }
+                bool HasShop(ShopSnapshot snapshot) => advanceAfterTap ? snapshot.Slots.Length > 0 :
+                    snapshot.Slots.Any(slot => slot.State != ShopSlotState.Empty);
+                view = await TryReadSaleShop(start.Size, null, HasShop, token, ShopSlotState.Sold);
+                for (var attempt = 0; view == null || !HasShop(view); attempt++)
                 {
                     if (attempt == WheatSaleBatch.TransitionChecks)
-                        throw new InvalidOperationException("Chưa xác nhận được đã trở về quầy sau khi đăng lô đầu tiên.");
+                        throw new InvalidOperationException(advanceAfterTap ? "Chưa đọc được quầy để chọn ô bán tiếp theo." :
+                            "Chưa xác nhận được đã trở về quầy sau khi đăng lô đầu tiên.");
                     if (captured == null) await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
                     view = await ScanShop(serial, null, token, searchingFor: ShopSlotState.Sold, captured: captured);
                     captured = null;
                     if (view.PhoneSize != start.Size)
                         throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
                 }
-                completed++;
-                saleLog?.Write("Xác nhận đã đăng lô 1 · 10 lúa, 1 xu", started);
-                saleLotTimes.Add((started.Elapsed, saleFrameMisses - misses, false));
+                if (!advanceAfterTap) CountFirstLot();
             }
 
             var finalView = await ShopSweep.Run(
@@ -1010,7 +1025,7 @@ internal sealed class TapWindow : Form
                 (before, right, ct) => MoveShop(serial, before, right, Progress(), ct),
                 (initial, offset, ct) => ProcessShopView(serial, initial, offset, listed, Progress,
                     collected, completed, count => collected = count, count => completed = count, ct,
-                    (lotLimit ?? int.MaxValue) - completed),
+                    (lotLimit ?? int.MaxValue) - completed, advanceAfterTap),
                 token, current => completed == lotLimit || current.Slots.Length == 0, rightFirst: true);
 
             if (!closing && completed == lotLimit) status.Text = Progress();
@@ -1035,7 +1050,7 @@ internal sealed class TapWindow : Form
 
     private Task<ShopSnapshot> ProcessShopView(string serial, ShopSnapshot view, int offset, ShopListingHistory listed,
         Func<string> progress, int collected, int posted, Action<int> reportCollected, Action<int> reportPosted,
-        CancellationToken token, int remaining)
+        CancellationToken token, int remaining, bool advanceAfterTap)
     {
         bool Eligible(ShopSlot slot) => listed.CanProcess(slot, offset);
         var lotTime = new Stopwatch();
@@ -1066,16 +1081,18 @@ internal sealed class TapWindow : Form
                 startingMisses = saleFrameMisses;
                 lotTime.Start();
                 saleLog?.Write("Lô " + lotNumber + (slot.State == ShopSlotState.Sold ? " · thu tiền và mở ô bán" : " · mở ô trống"));
-                return SellShopSlot(serial, slot, before, progress, Collected, ct);
+                return SellShopSlot(serial, slot, before, progress, Collected, advanceAfterTap, ct);
             },
             count => {
                 saleLotTimes.Add((lotTime.Elapsed, saleFrameMisses - startingMisses, lotCollected));
-                saleLog?.Write("Xác nhận đã đăng lô " + lotNumber + " · 10 lúa, 1 xu", lotTime);
+                var message = advanceAfterTap ? "Đã gửi lệnh đăng lô " : "Xác nhận đã đăng lô ";
+                saleLog?.Write(message + lotNumber + " · 10 lúa, 1 xu", lotTime);
                 lotNumber++;
                 lotTime.Reset();
                 lotCollected = false;
                 reportPosted(posted + count);
-            }, token, view, Eligible, slot => listed.Add(slot, offset), remaining, scanAfterAction: Confirm);
+            }, token, view, Eligible, slot => listed.Add(slot, offset), remaining, scanAfterAction: Confirm,
+            advanceAfterTap: advanceAfterTap);
     }
 
     private async Task<ShopMove> MoveShop(string serial, ShopSnapshot before, bool revealRight, string progress,
@@ -1174,11 +1191,38 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<ShopSnapshot> SellShopSlot(string serial, ShopSlot slot, ShopSnapshot before, Func<string> progress,
-        Action reportCollected, CancellationToken token)
+        Action reportCollected, bool advanceAfterTap, CancellationToken token)
     {
         var size = before.PhoneSize;
         var collect = slot.State == ShopSlotState.Sold;
         status.Text = progress() + (collect ? "Đang thu tiền và mở ô bán…" : "Đang mở ô trống tiếp theo…");
+        var screen = await OpenSaleSlot(serial, slot, size, advanceAfterTap, token);
+        if (screen.Panel == null)
+        {
+            saleLog?.Write("Bảng giá chưa mở · đọc lại vị trí ô kế tiếp");
+            var shop = await ScanShop(serial, slot, token, searchingFor: ShopSlotState.Empty);
+            var retry = shop.PhoneSize == size ? shop.Slots.FirstOrDefault(item =>
+                (item.State == ShopSlotState.Empty || item.State == ShopSlotState.Sold) &&
+                ShopSlotDetector.IsSameSlot(item, slot)) : null;
+            if (retry != null) screen = await OpenSaleSlot(serial, retry, size, advanceAfterTap, token);
+            if (screen.Panel == null)
+                throw new InvalidOperationException("Chưa mở được bảng giá của ô kế tiếp.");
+            collect |= retry.State == ShopSlotState.Sold;
+        }
+
+        if (collect) reportCollected();
+        var prefix = progress();
+        var captured = await PublishWheat(serial, screen, prefix, token, captureAfter: !advanceAfterTap);
+        if (advanceAfterTap) return null;
+        if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
+        saleLog?.Write("Kiểm tra quầy sau khi đăng");
+        return await ReadAfterListing(serial, slot, before, captured, token);
+    }
+
+    private async Task<(WheatSalePanel Panel, Size Size)> OpenSaleSlot(string serial, ShopSlot slot, Size size,
+        bool expectNewPanel, CancellationToken token)
+    {
+        var collect = slot.State == ShopSlotState.Sold;
         if (collect)
         {
             var width = ShopSlotDetector.ScanWidth;
@@ -1187,13 +1231,7 @@ internal sealed class TapWindow : Form
         }
 
         var opened = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
-        var screen = await WaitForSalePanel(serial, size, token, opened);
-        if (collect) reportCollected();
-        var prefix = progress();
-        var captured = await PublishWheat(serial, screen, prefix, token);
-        if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
-        saleLog?.Write("Kiểm tra quầy sau khi đăng");
-        return await ReadAfterListing(serial, slot, before, captured, token);
+        return await WaitForSalePanel(serial, size, token, opened, requireNewPanel: expectNewPanel);
     }
 
     private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, ShopSnapshot before, byte[] captured,
@@ -1208,7 +1246,7 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<byte[]> PublishWheat(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
-        CancellationToken token)
+        CancellationToken token, bool captureAfter = true)
     {
         if (!screen.Panel.WheatSelected)
         {
@@ -1250,7 +1288,7 @@ internal sealed class TapWindow : Form
             saleLog?.Write("Chọn giá thấp nhất");
             await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);
             return await PublishSalePanel(serial, screen, prefix,
-                "Đã gửi lệnh chọn giá thấp nhất · bấm Đưa ra bán ngay", token);
+                "Đã gửi lệnh chọn giá thấp nhất · bấm Đưa ra bán ngay", token, captureAfter);
         }
         for (var i = 0; i < 35 && !screen.Panel.PriceOne && screen.Panel.CanDecreasePrice; i++)
         {
@@ -1265,16 +1303,19 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Chưa xác nhận được Lúa mì, số lượng 10 và giá 1 xu cùng lúc.");
         }
 
-        return await PublishSalePanel(serial, screen, prefix, "Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán", token);
+        return await PublishSalePanel(serial, screen, prefix, "Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán", token, captureAfter);
     }
 
-    private Task<byte[]> PublishSalePanel(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
-        string logMessage, CancellationToken token)
+    private async Task<byte[]> PublishSalePanel(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
+        string logMessage, CancellationToken token, bool captureAfter)
     {
         token.ThrowIfCancellationRequested();
         status.Text = prefix + "Đang bấm Đưa ra bán…";
         saleLog?.Write(logMessage);
-        return TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
+        if (captureAfter)
+            return await TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
+        await TapSaleControl(serial, screen.Panel.Publish, screen.Size, token);
+        return null;
     }
 
     private static void RequireWheat(WheatSalePanel panel)
@@ -1324,7 +1365,7 @@ internal sealed class TapWindow : Form
 
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
-        bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false)
+        bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
@@ -1342,6 +1383,8 @@ internal sealed class TapWindow : Form
                 savedScrcpySample = TrySavePriceSample(frame, panel, expectedSize, "price-scrcpy.png");
         }
 
+        bool IsNewPanel(WheatSalePanel panel) => !panel.WheatSelected && !panel.PublishEnabled && panel.WheatItem.HasValue;
+
         if (!adbOnly)
         {
             var probes = 0;
@@ -1350,6 +1393,7 @@ internal sealed class TapWindow : Form
                 requirePublishReady ? SaleReadStep.PreparePublish : requireWheat ? SaleReadStep.SelectWheat : SaleReadStep.OpenPanel;
             bool Confirm(WheatSalePanel panel)
             {
+                if (requireNewPanel) return IsNewPanel(panel);
                 if (requirePublishReady) return panel.CanPublishTenWheat;
                 if (afterAdjustment) return panel.CanPublish;
                 return !requireWheat || (panel.WheatSelected && panel.HasReadableQuantity &&
@@ -1374,7 +1418,7 @@ internal sealed class TapWindow : Form
 
         var needsQuantity = requireWheat || afterAdjustment || requirePublishReady;
         var uncertainReads = 0;
-        var checks = afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
+        var checks = requireNewPanel ? 2 : afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
         {
             if (captured == null)
@@ -1397,6 +1441,11 @@ internal sealed class TapWindow : Form
                 saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
                     " · " + DescribeSalePanel(screen.Panel), clock);
                 if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
+                if (requireNewPanel)
+                {
+                    if (IsNewPanel(screen.Panel)) return screen;
+                    continue;
+                }
                 if (requirePublishReady)
                 {
                     if (screen.Panel.CanPublishTenWheat) return screen;
@@ -1421,6 +1470,7 @@ internal sealed class TapWindow : Form
                 }
             }
         }
+        if (requireNewPanel) return default;
         if (requirePublishReady)
             throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity

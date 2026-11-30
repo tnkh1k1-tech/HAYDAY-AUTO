@@ -64,7 +64,7 @@ internal static class WheatSaleBatch
         Func<ShopSlot, ShopSnapshot, CancellationToken, Task<ShopSnapshot>> sell,
         Action<int> reportConfirmed, CancellationToken token, ShopSnapshot initial = null,
         Func<ShopSlot, bool> eligible = null, Action<ShopSlot> onListed = null, int maxConfirmed = int.MaxValue,
-        Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null)
+        Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scanAfterAction = null, bool advanceAfterTap = false)
     {
         bool CanAct(ShopSlot slot) => (slot.State == ShopSlotState.Empty || slot.State == ShopSlotState.Sold) &&
             (eligible == null || eligible(slot));
@@ -72,15 +72,16 @@ internal static class WheatSaleBatch
         var confirmed = new List<ShopSlot>();
         var screenSize = snapshot.PhoneSize;
         var confirmScan = scanAfterAction ?? scan;
+        var refreshBeforeMove = false;
         while (confirmed.Count < maxConfirmed)
         {
             token.ThrowIfCancellationRequested();
             var slot = FindRemaining(snapshot, confirmed, CanAct);
-            for (var attempt = 0; attempt < 2 && slot == null && !snapshot.GridComplete; attempt++)
+            for (var attempt = 0; attempt < 2 && slot == null && (refreshBeforeMove || !snapshot.GridComplete); attempt++)
             {
-                // A confirmed action already waited for the shop to return. Check for more slots sooner.
                 await Task.Delay(attempt == 0 && confirmed.Count > 0 ? 40 : 200, token);
                 snapshot = await ScanSameScreen(scan, confirmed.LastOrDefault(), screenSize, token);
+                refreshBeforeMove = false;
                 slot = FindRemaining(snapshot, confirmed, CanAct);
             }
             if (slot == null)
@@ -91,7 +92,8 @@ internal static class WheatSaleBatch
             }
 
             var afterAction = await sell(slot, snapshot, token);
-            snapshot = await ConfirmListing(confirmScan, slot, screenSize, token, afterAction);
+            if (advanceAfterTap) refreshBeforeMove = true;
+            else snapshot = await ConfirmListing(confirmScan, slot, screenSize, token, afterAction);
             confirmed.Add(slot);
             onListed?.Invoke(slot);
             reportConfirmed(confirmed.Count);
