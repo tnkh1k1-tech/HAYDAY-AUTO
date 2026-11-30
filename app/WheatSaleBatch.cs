@@ -27,8 +27,11 @@ internal static class WheatSaleBatch
 {
     public const int TransitionChecks = 5;
 
-    public static Task WaitBeforeTransitionCheck(int attempt, CancellationToken token) =>
-        Task.Delay(attempt == 0 ? 40 : attempt == 1 ? 85 : 200, token);
+    public static Task WaitBeforeTransitionCheck(int attempt, CancellationToken token, int elapsedMilliseconds = 0)
+    {
+        var delay = attempt == 0 ? 40 : attempt == 1 ? 85 : 200;
+        return Task.Delay(Math.Max(0, delay - elapsedMilliseconds), token);
+    }
 
     public static async Task<ShopSnapshot> Run(Func<ShopSlot, CancellationToken, Task<ShopSnapshot>> scan,
         Func<ShopSlot, Size, CancellationToken, Task<ShopSnapshot>> sell,

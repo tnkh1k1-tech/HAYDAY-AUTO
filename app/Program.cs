@@ -30,6 +30,8 @@ internal sealed class TapWindow : Form
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
     private static readonly int[] ShopSettleFrameTimes = { 110, 190, 300, 450 };
+    private enum SaleReadStep { OpenPanel, SelectWheat, PreparePublish, AdjustQuantity, AdjustPrice, ReturnToShop }
+
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
     private readonly CheckBox direct = new CheckBox {
@@ -97,6 +99,7 @@ internal sealed class TapWindow : Form
     private bool triedSaleWindowBinding;
     private int fastSaleChecks;
     private int saleFrameMisses;
+    private readonly Dictionary<SaleReadStep, int> consecutiveSaleReadMisses = new Dictionary<SaleReadStep, int>();
     private int scrcpyPriceMisses;
     private bool savedPriceSamples;
     private SaleRunLog saleLog;
@@ -124,7 +127,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v53";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v54";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -554,6 +557,7 @@ internal sealed class TapWindow : Form
                 await Task.Delay(60, token);
             }
             saleScreen = ScrcpySaleScreen.TryBind(saleWindowCandidate, fresh, out var reason);
+            if (saleScreen != null) consecutiveSaleReadMisses.Clear();
             saleLog?.Write(saleScreen == null
                 ? "Chưa đối chiếu được cửa sổ scrcpy · " + reason
                 : "Đã đối chiếu cửa sổ scrcpy");
@@ -795,6 +799,7 @@ internal sealed class TapWindow : Form
         triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
+        consecutiveSaleReadMisses.Clear();
         scrcpyPriceMisses = 0;
         savedPriceSamples = false;
         saleLotTimes.Clear();
@@ -806,7 +811,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V53 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V54 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -884,7 +889,7 @@ internal sealed class TapWindow : Form
 
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
         Func<T, bool> confirmed, CancellationToken token, int maxAttempts = int.MaxValue, int[] frameTimes = null,
-        Func<T, string> describe = null, Action<Bitmap, T> onLastMiss = null) where T : class
+        Func<T, string> describe = null, Action<Bitmap, T> onLastMiss = null, SaleReadStep? step = null) where T : class
     {
         var source = saleScreen;
         if (source == null) return null;
@@ -897,9 +902,13 @@ internal sealed class TapWindow : Form
 
         var times = frameTimes ?? SaleFrameTimes;
         var attempts = Math.Min(times.Length, maxAttempts);
+        var consecutiveMisses = 0;
+        if (step.HasValue && consecutiveSaleReadMisses.TryGetValue(step.Value, out consecutiveMisses) && consecutiveMisses >= 2)
+            attempts = Math.Min(attempts, 5);
+
         T lastRead = null;
         var clock = Stopwatch.StartNew();
-        var reason = "hết lượt kiểm tra";
+        string reason = null;
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -915,6 +924,7 @@ internal sealed class TapWindow : Form
                 var result = await read(frame);
                 if (result != null && confirmed(result))
                 {
+                    if (step.HasValue) consecutiveSaleReadMisses.Remove(step.Value);
                     fastSaleChecks++;
                     saleLog?.Write("scrcpy xác nhận ở ảnh #" + (attempt + 1), clock);
                     return result;
@@ -924,6 +934,11 @@ internal sealed class TapWindow : Form
             }
         }
 
+        if (reason == null)
+        {
+            if (step.HasValue) consecutiveSaleReadMisses[step.Value] = Math.Min(2, consecutiveMisses + 1);
+            reason = "hết lượt kiểm tra · " + attempts + " ảnh";
+        }
         saleFrameMisses++;
         if (saleLog != null && describe != null) reason += " · " + describe(lastRead);
         saleLog?.Write("scrcpy chuyển sang ADB · " + reason, clock);
@@ -934,7 +949,8 @@ internal sealed class TapWindow : Form
         CancellationToken token, ShopSlotState searchingFor = ShopSlotState.Empty) => TryReadSaleScreen(size,
             frame => Task.Run(() => ReadShopSlots(frame, previous, false, searchingFor, token,
                 phoneSize: size, quickOnly: previous != null), token), confirmed, token,
-            maxAttempts: previous == null ? 2 : SaleFrameTimes.Length);
+            maxAttempts: previous == null ? 2 : SaleFrameTimes.Length,
+            step: previous == null ? (SaleReadStep?)null : SaleReadStep.ReturnToShop);
 
     private async Task SellWheat(int? lotLimit, CancellationToken token, ShopSnapshot verifiedShop = null)
     {
@@ -1170,9 +1186,10 @@ internal sealed class TapWindow : Form
     private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, Size size, byte[] captured,
         CancellationToken token)
     {
+        var clock = Stopwatch.StartNew();
         var fast = await TryReadSaleShop(size, slot, snapshot => WheatSaleBatch.ConfirmsListing(snapshot, slot), token);
         if (fast != null) return fast;
-        if (captured == null) return null;
+        if (captured == null) await WheatSaleBatch.WaitBeforeTransitionCheck(0, token, (int)clock.ElapsedMilliseconds);
         return await ScanShop(serial, slot, token, captured: captured, confirmOnly: true);
     }
 
@@ -1312,6 +1329,8 @@ internal sealed class TapWindow : Form
         if (!adbOnly)
         {
             var probes = 0;
+            var step = afterPriceChange ? SaleReadStep.AdjustPrice : afterAdjustment ? SaleReadStep.AdjustQuantity :
+                requirePublishReady ? SaleReadStep.PreparePublish : requireWheat ? SaleReadStep.SelectWheat : SaleReadStep.OpenPanel;
             bool Confirm(WheatSalePanel panel)
             {
                 if (requirePublishReady) return panel.CanPublishTenWheat;
@@ -1325,7 +1344,8 @@ internal sealed class TapWindow : Form
                 maxAttempts: quickPriceCheck ? 4 : int.MaxValue,
                 frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
-                onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null);
+                onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
+                step: step);
             if (fastPanel != null)
             {
                 if (afterPriceChange) scrcpyPriceMisses = 0;
@@ -1346,7 +1366,7 @@ internal sealed class TapWindow : Form
                     if (wait > 0) await Task.Delay(wait, token);
                 }
                 else
-                    await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token);
+                    await WheatSaleBatch.WaitBeforeTransitionCheck(attempt, token, attempt == 0 ? (int)clock.ElapsedMilliseconds : 0);
             }
 
             using (var frame = await CaptureBitmap(serial, token, captured))
