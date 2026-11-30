@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 internal sealed class ScrcpySaleScreen
@@ -78,6 +79,10 @@ internal sealed class ScrcpySaleScreen
         current.Offset(client.Location);
         return current == imageBounds;
     }
+
+    public bool TryClick(Point phonePoint, CancellationToken token) =>
+        new Rectangle(Point.Empty, PhoneSize).Contains(phonePoint) && HasCurrentBounds() &&
+        MouseDragReplay.TryClick(window, imageBounds, ScreenCoordinates.ToDesktop(phonePoint, imageBounds, PhoneSize), token);
 
     private string GetCaptureBlockReason() =>
         ScrcpyWindow.CaptureBlockReason(window, imageBounds) ??

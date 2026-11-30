@@ -14,6 +14,27 @@ internal static class MouseDragReplay
     private const uint Absolute = 0x8000;
     private static readonly int InputSize = Marshal.SizeOf<Input>();
 
+    public static bool TryClick(IntPtr window, Rectangle image, Point point, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var desktop = SystemInformation.VirtualScreen;
+        if ((Control.MouseButtons & MouseButtons.Left) != 0 || !image.Contains(point) || !desktop.Contains(point) ||
+            !ScrcpyWindow.TryClientBounds(window, out var client) || !client.Contains(image) ||
+            !ScrcpyWindow.CanSendMouse(window, client, point))
+            return false;
+
+        var packet = new[] {
+            new Input { Mouse = MoveTo(point, desktop) },
+            new Input { Mouse = new MouseInput { Flags = LeftDown } },
+            new Input { Mouse = new MouseInput { Flags = LeftUp } }
+        };
+        var sent = SendInputBatch((uint)packet.Length, packet, InputSize);
+        if (sent == 0) return false;
+        if (sent == packet.Length) return true;
+        if (sent == 2) Send(new MouseInput { Flags = LeftUp });
+        throw new InvalidOperationException("Windows chỉ gửi được một phần cú bấm. Hãy kiểm tra quầy trong scrcpy.");
+    }
+
     public static async Task Play(IntPtr window, Size phoneSize, RecordedStep step, CancellationToken token)
     {
         if (!ScrcpyWindow.TryClientBounds(window, out var client) ||
@@ -85,4 +106,7 @@ internal static class MouseDragReplay
 
     [DllImport("user32.dll")]
     private static extern uint SendInput(uint count, ref Input inputs, int size);
+
+    [DllImport("user32.dll", EntryPoint = "SendInput")]
+    private static extern uint SendInputBatch(uint count, [In] Input[] inputs, int size);
 }

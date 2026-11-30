@@ -107,6 +107,8 @@ internal sealed class TapWindow : Form
     private bool triedSaleWindowBinding;
     private int fastSaleChecks;
     private int saleFrameMisses;
+    private int fastSaleTaps;
+    private readonly bool useFastSaleClicks = Environment.GetEnvironmentVariable("HAYDAY_FAST_SELL") == "1";
     private readonly Dictionary<SaleReadStep, int> consecutiveSaleReadMisses = new Dictionary<SaleReadStep, int>();
     private int scrcpyPriceMisses;
     private bool savedPriceSamples;
@@ -135,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v74";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v75";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -846,6 +848,15 @@ internal sealed class TapWindow : Form
         saleLog?.Write("ADB xác nhận gửi cú bấm", clock);
     }
 
+    private bool TryFastSaleClick(string serial, Size phone, Point point, CancellationToken token)
+    {
+        if (!useFastSaleClicks || saleRawCaptureDevice != serial || saleScreen?.PhoneSize != phone ||
+            !saleScreen.TryClick(point, token)) return false;
+
+        fastSaleTaps++;
+        return true;
+    }
+
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
         ScreenCoordinates.ToDesktop(point, new Rectangle(Point.Empty, phone), scan);
 
@@ -856,6 +867,7 @@ internal sealed class TapWindow : Form
         triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
+        fastSaleTaps = 0;
         consecutiveSaleReadMisses.Clear();
         usbCaptureMode = UsbCaptureMode.Raw;
         scrcpyPriceMisses = 0;
@@ -869,7 +881,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V74 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V75 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -896,6 +908,8 @@ internal sealed class TapWindow : Form
                 status.Text = status.Text.TrimEnd() + " " + elapsed.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.CurrentCulture) + " giây.";
                 if (fastSaleChecks > 0)
                     status.Text += " Đã xác nhận qua scrcpy " + fastSaleChecks + " lần.";
+                if (fastSaleTaps > 0)
+                    status.Text += " Bấm trực tiếp qua scrcpy " + fastSaleTaps + " lần.";
                 if (saleFrameMisses > 0) status.Text += " Chuyển sang ảnh ADB " + saleFrameMisses + " lần.";
                 else if (fastSaleChecks == 0) status.Text += " Dùng ảnh ADB.";
                 ShowSaleLotTimes(elapsed.Elapsed);
@@ -908,7 +922,8 @@ internal sealed class TapWindow : Form
         }
         finally
         {
-            saleLog?.Write("Kết thúc · scrcpy xác nhận " + fastSaleChecks + " lần · chuyển sang ADB " + saleFrameMisses + " lần", elapsed);
+            saleLog?.Write("Kết thúc · scrcpy xác nhận " + fastSaleChecks + " lần · chuyển sang ADB " + saleFrameMisses +
+                " lần · bấm trực tiếp qua scrcpy " + fastSaleTaps + " lần", elapsed);
             saleLog?.Dispose();
             saleLog = null;
             saleTapSession?.Dispose();
@@ -1289,10 +1304,22 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> OpenSaleSlot(string serial, ShopSlot slot, Size size,
         bool expectNewPanel, CancellationToken token)
     {
+        var width = ShopSlotDetector.ScanWidth;
+        var point = ScanPointToPhone(slot.Center, size, new Size(width, ScanHeight(size, width)));
+        if (expectNewPanel && TryFastSaleClick(serial, size, point, token))
+        {
+            if (slot.State == ShopSlotState.Sold)
+            {
+                await Task.Delay(80, token);
+                if (!TryFastSaleClick(serial, size, point, token))
+                    throw new InvalidOperationException("Cửa sổ scrcpy đã đổi sau khi thu tiền. Hãy kiểm tra quầy.");
+            }
+            saleLog?.Write("scrcpy bấm mở ô bán");
+            return await WaitForSalePanel(serial, size, token, requireNewPanel: true, preferFastUsb: true);
+        }
+
         if (slot.State == ShopSlotState.Sold)
         {
-            var width = ShopSlotDetector.ScanWidth;
-            var point = ScanPointToPhone(slot.Center, size, new Size(width, ScanHeight(size, width)));
             var session = await GetSaleTapSession(serial, token);
             if (session != null)
             {
@@ -1330,8 +1357,9 @@ internal sealed class TapWindow : Form
                 throw new InvalidOperationException("Chưa nhận diện được Lúa mì trong các ô nguyên liệu đang hiển thị.");
             status.Text = prefix + "Đang chọn Lúa mì…";
             saleLog?.Write("Chọn Lúa mì");
-            var selected = await TapAndCaptureScanPoint(serial, screen.Panel.WheatItem.Value, screen.Size,
-                WheatSaleDetector.ScanWidth, token);
+            var selected = !captureAfter && TryFastSaleControl(serial, screen.Panel.WheatItem.Value, screen.Size, token)
+                ? null : await TapAndCaptureScanPoint(serial, screen.Panel.WheatItem.Value, screen.Size,
+                    WheatSaleDetector.ScanWidth, token);
             screen = await WaitForSalePanel(serial, screen.Size, token, selected, requireWheat: true, preferFastUsb: !captureAfter);
         }
         else if (!screen.Panel.HasReadableQuantity)
@@ -1361,6 +1389,15 @@ internal sealed class TapWindow : Form
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
         if (!screen.Panel.PriceOne && screen.Panel.CanLowerPrice)
         {
+            if (!captureAfter && TryFastSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token))
+            {
+                screen = await WaitForSalePanel(serial, screen.Size, token, afterAdjustment: true,
+                    afterPriceChange: true, preferFastUsb: true);
+                if (!screen.Panel.CanPublish)
+                    throw new InvalidOperationException("Chưa xác nhận được giá 1 xu sau khi hạ giá. Hãy kiểm tra bảng giá.");
+                return await PublishSalePanel(serial, screen, prefix,
+                    "Đã xác nhận giá 1 xu sau khi bấm nhanh · đưa ra bán", token, captureAfter: false);
+            }
             if (!captureAfter && saleRawCaptureDevice == serial)
             {
                 var session = await GetSaleTapSession(serial, token);
@@ -1405,6 +1442,11 @@ internal sealed class TapWindow : Form
         saleLog?.Write(logMessage);
         if (captureAfter)
             return await TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
+        if (TryFastSaleControl(serial, screen.Panel.Publish, screen.Size, token))
+        {
+            saleLog?.Write("scrcpy bấm Đưa ra bán");
+            return null;
+        }
         await TapSaleControl(serial, screen.Panel.Publish, screen.Size, token);
         return null;
     }
@@ -1415,11 +1457,17 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Màn hình chưa xác nhận đang chọn Lúa mì.");
     }
 
-    private Task TapSaleControl(string serial, Point point, Size size, CancellationToken token)
+    private static Point SaleControlPhonePoint(Point point, Size size)
     {
         var width = WheatSaleDetector.ScanWidth;
-        return TapSalePoint(serial, ScanPointToPhone(point, size, new Size(width, ScanHeight(size, width))), token);
+        return ScanPointToPhone(point, size, new Size(width, ScanHeight(size, width)));
     }
+
+    private bool TryFastSaleControl(string serial, Point point, Size size, CancellationToken token) =>
+        TryFastSaleClick(serial, size, SaleControlPhonePoint(point, size), token);
+
+    private Task TapSaleControl(string serial, Point point, Size size, CancellationToken token) =>
+        TapSalePoint(serial, SaleControlPhonePoint(point, size), token);
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
         bool knownLayoutOnly, WheatSalePanelReadCache cache, bool selectedRegionOnly)
@@ -1485,6 +1533,7 @@ internal sealed class TapWindow : Form
         var quickPriceCheck = afterPriceChange && scrcpyPriceMisses >= 2;
         var fastUsb = preferFastUsb && saleRawCaptureDevice == serial;
         var fastSelection = fastUsb && requireWheat;
+        var fastPrice = useFastSaleClicks && fastUsb && afterPriceChange;
         saleLog?.Write(afterPriceChange
             ? "Chờ xác nhận giá 1 xu" + (quickPriceCheck ? " · ưu tiên ADB sau 4 ảnh scrcpy" : "")
             : requirePublishReady ? "Chờ bảng giá sẵn sàng đăng 10 lúa" :
@@ -1515,8 +1564,13 @@ internal sealed class TapWindow : Form
                     (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice));
             }
             var fastPanel = await TryReadSaleScreen(expectedSize,
-                async frame => (await InspectSalePanel(frame, token, expectedSize,
-                    knownLayoutOnly: fastUsb || ++probes <= 2, cache: cache, selectedRegionOnly: fastSelection)).Panel,
+                async frame =>
+                {
+                    var retryLayout = useFastSaleClicks && fastUsb && ++probes == FastUsbSaleFrameTimes.Length;
+                    return (await InspectSalePanel(frame, token, expectedSize,
+                        knownLayoutOnly: fastUsb ? !retryLayout : ++probes <= 2, cache: cache,
+                        selectedRegionOnly: (fastSelection || fastPrice) && !retryLayout)).Panel;
+                },
                 Confirm, token,
                 maxAttempts: quickPriceCheck ? 4 : allowMissingPanel ? 6 : int.MaxValue,
                 frameTimes: fastUsb ? FastUsbSaleFrameTimes : afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
@@ -1554,9 +1608,9 @@ internal sealed class TapWindow : Form
                 captured = null;
                 if (frame.Size != expectedSize)
                     throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
-                var hasLayout = fastSelection && lastSalePanel.Size == frame.Size && lastSalePanel.Panel != null;
+                var hasLayout = (fastSelection || fastPrice) && lastSalePanel.Size == frame.Size && lastSalePanel.Panel != null;
                 var screen = hasLayout ? await InspectSalePanel(frame, token, selectedRegionOnly: true) : default;
-                if (screen.Panel?.CanContinueAfterSelectingWheat != true)
+                if (fastPrice ? screen.Panel?.CanPublish != true : screen.Panel?.CanContinueAfterSelectingWheat != true)
                     screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
                 saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
                     " · " + DescribeSalePanel(screen.Panel), clock);
@@ -1585,6 +1639,7 @@ internal sealed class TapWindow : Form
                         if (savedPriceSamples) saleLog?.Write("Đã lưu cặp ảnh vùng giá · price-scrcpy.png + price-adb.png");
                     }
                 }
+                if (fastPrice && !screen.Panel.CanPublish) continue;
                 if (!needsQuantity || screen.Panel.HasReadableQuantity) return screen;
 
                 // The item title can settle before its numeric label. Check another ADB frame before stopping.
@@ -1596,6 +1651,8 @@ internal sealed class TapWindow : Form
             }
         }
         if (requireNewPanel || allowMissingPanel) return default;
+        if (fastPrice)
+            throw new InvalidOperationException("Chưa xác nhận được giá 1 xu sau khi hạ giá. Hãy kiểm tra bảng giá.");
         if (requirePublishReady || fastSelection)
             throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity
