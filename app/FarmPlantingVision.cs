@@ -205,6 +205,27 @@ internal static class FarmPlantingVision
         return new FarmPlantingPlan(starts, sweep, FarmViewAlignment.MoveAreas(plan.Areas, offset, bounds), soil);
     }
 
+    public static Point[] PlanVisibleSweep(FarmPlantingPlan plan, Size size, Point offset, CancellationToken token)
+    {
+        var bounds = new Rectangle(Point.Empty, size);
+        var touchable = Rectangle.Inflate(bounds, -4, -4);
+        var shifted = plan.Sweep.Select(point => FarmViewAlignment.Move(point, offset)).ToArray();
+        if (shifted.All(touchable.Contains)) return shifted;
+
+        // Rebuild only this stroke. The caller keeps the full soil mask for verification after re-centering.
+        var movedBounds = bounds;
+        movedBounds.Offset(offset);
+        var visible = Rectangle.Intersect(touchable, movedBounds);
+        var soil = new bool[plan.Soil.Length];
+        for (var y = visible.Top; y < visible.Bottom; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            Array.Copy(plan.Soil, (y - offset.Y) * size.Width + visible.Left - offset.X,
+                soil, y * size.Width + visible.Left, visible.Width);
+        }
+        return PlanRemainingMask(size, soil, null, token)?.Sweep ?? Array.Empty<Point>();
+    }
+
     private static FarmPlantingPlan PlanPatches(Size size, bool[] mask, int minimumPixels, CancellationToken token)
     {
         var width = size.Width;
