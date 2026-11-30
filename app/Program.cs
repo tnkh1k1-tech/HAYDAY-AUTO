@@ -124,7 +124,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v50";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v51";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -662,6 +662,13 @@ internal sealed class TapWindow : Form
         var collecting = searchingFor == ShopSlotState.Sold;
         if (!showPreview && previousSlot != null)
         {
+            // The batch only needs the newly cleared slot until it has listed the next lot.
+            if ((quickOnly || confirmOnly) && previousSlot.State == ShopSlotState.Sold)
+            {
+                var cleared = ShopSlotDetector.FindClearedSlot(normalPixels, normal, previousSlot, token);
+                if (cleared != null) return new ShopSnapshot(screen, new[] { cleared }, normal, normalPixels);
+            }
+
             if (quickOnly && !ShopSlotDetector.ShowsActionResult(normalPixels, normal.Width, normal.Height, previousSlot, token))
                 return null;
             var nearby = ShopSlotDetector.FindInPreviousGrid(normalPixels, normal.Width, normal.Height, token, previousSlot)
@@ -806,7 +813,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V50 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V51 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
