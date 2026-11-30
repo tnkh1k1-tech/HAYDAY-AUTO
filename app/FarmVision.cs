@@ -17,27 +17,48 @@ internal sealed class FarmFrame
     public Rectangle Bounds => new Rectangle(Point.Empty, Size);
 }
 
+internal sealed class FarmHarvestPlan
+{
+    public FarmHarvestPlan(Rectangle[] areas, Point start, Point[] sweep = null)
+    {
+        Areas = areas;
+        Start = start;
+        Sweep = sweep;
+    }
+
+    public Rectangle[] Areas { get; }
+    public Point Start { get; }
+    public Point[] Sweep { get; }
+}
+
 internal static class FarmVision
 {
     public const int Width = 512;
 
-    public static Rectangle[] FindRipeWheat(FarmFrame frame, CancellationToken token)
+    public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token)
     {
         var width = frame.Size.Width;
         var height = frame.Size.Height;
         // The outer bands contain game buttons and can move the view during a drag.
         var area = Rectangle.FromLTRB(width * 11 / 100, height * 7 / 100, width * 94 / 100, height * 83 / 100);
+        var main = Rectangle.FromLTRB(area.Left, area.Top, width * 87 / 100, height * 88 / 100);
+        var bottomStrip = Rectangle.FromLTRB(width * 22 / 100, main.Bottom, width * 58 / 100, height * 95 / 100);
+        var scan = Rectangle.Union(area, Rectangle.Union(main, bottomStrip));
         var mask = new bool[width * height];
-        for (var y = area.Top; y < area.Bottom; y++)
+        for (var y = scan.Top; y < scan.Bottom; y++)
         {
             token.ThrowIfCancellationRequested();
-            for (var x = area.Left; x < area.Right; x++) mask[y * width + x] = IsGold(frame.Pixels, 3 * (y * width + x));
+            for (var x = scan.Left; x < scan.Right; x++)
+                mask[y * width + x] = (area.Contains(x, y) || main.Contains(x, y) || bottomStrip.Contains(x, y)) &&
+                    IsGold(frame.Pixels, 3 * (y * width + x));
         }
 
         var queue = new int[mask.Length];
         var fields = new List<Rectangle>();
-        for (var y = area.Top; y < area.Bottom; y++)
-        for (var x = area.Left; x < area.Right; x++)
+        FarmHarvestPlan largestSweep = null;
+        var largestCount = 0;
+        for (var y = scan.Top; y < scan.Bottom; y++)
+        for (var x = scan.Left; x < scan.Right; x++)
         {
             if (!mask[y * width + x]) continue;
             var count = 0;
@@ -62,13 +83,86 @@ internal static class FarmVision
             }
 
             var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
-            if (box.Left == area.Left || box.Right == area.Right || box.Top == area.Top || box.Bottom == area.Bottom)
-                continue;
-            if (box.Width >= 9 && box.Height >= 8 && box.Width < width / 4 && box.Height < height / 3 &&
+            if (count > largestCount && count >= width * height / 20 && box.Width >= width / 5 && box.Height >= height / 5 &&
+                count >= box.Width * box.Height * .45)
+            {
+                var sweep = PlanSweep(frame, box, queue, count, main, bottomStrip);
+                if (sweep != null)
+                {
+                    largestSweep = sweep;
+                    largestCount = count;
+                }
+            }
+            if (box.Left > area.Left && box.Right < area.Right && box.Top > area.Top && box.Bottom < area.Bottom &&
+                box.Width >= 9 && box.Height >= 8 && box.Width < width / 4 && box.Height < height / 3 &&
                 box.Width <= box.Height * 2.3 && box.Height <= box.Width * 2.3 &&
                 count >= box.Width * box.Height * .52 && HasFieldSurroundings(frame, box)) fields.Add(box);
         }
-        return fields.OrderByDescending(box => box.Width * box.Height).ToArray();
+        if (largestSweep != null) return largestSweep;
+        var areas = fields.OrderByDescending(box => box.Width * box.Height).ToArray();
+        return areas.Length == 0 ? null : new FarmHarvestPlan(areas, Center(areas[0]));
+    }
+
+    private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count,
+        Rectangle main, Rectangle bottomStrip)
+    {
+        var width = frame.Size.Width;
+        var rows = new (int Left, int Right, int Count)[box.Height];
+        for (var i = 0; i < count; i++)
+        {
+            var y = component[i] / width;
+            var x = component[i] % width;
+            if (!main.Contains(x, y) && !bottomStrip.Contains(x, y)) continue;
+            var row = y - box.Top;
+            var previous = rows[row];
+            rows[row] = previous.Count == 0 ? (x, x, 1) :
+                (Math.Min(previous.Left, x), Math.Max(previous.Right, x), previous.Count + 1);
+        }
+
+        var rowsToSweep = new List<(int Y, int Left, int Right)>();
+        for (var y = box.Top + 4; y < box.Bottom - 3; y += 10)
+        {
+            var row = rows[y - box.Top];
+            var span = row.Right - row.Left + 1;
+            if (span >= 18 && row.Count >= span * .8) rowsToSweep.Add((y, row.Left + 3, row.Right - 3));
+        }
+        if (rowsToSweep.Count < 4) return null;
+
+        var middle = rowsToSweep[rowsToSweep.Count / 2];
+        var center = (middle.Left + middle.Right) / 2;
+        var startX = Enumerable.Range(middle.Left, middle.Right - middle.Left + 1)
+            .Where(x => IsGold(frame.Pixels, 3 * (middle.Y * width + x)))
+            .OrderBy(x => Math.Abs(x - center)).First();
+        var start = new Point(startX, middle.Y);
+        var path = new List<Point>();
+        for (var i = 0; i < rowsToSweep.Count; i++)
+        {
+            var row = rowsToSweep[i];
+            if (path.Count > 0 && path.Last().Y < bottomStrip.Top && row.Y >= bottomStrip.Top)
+            {
+                var from = path.Last();
+                path.Add(new Point(Math.Max(bottomStrip.Left, Math.Min(bottomStrip.Right - 1, from.X)), from.Y));
+            }
+            path.Add(new Point(i % 2 == 0 ? row.Left : row.Right, row.Y));
+            path.Add(new Point(i % 2 == 0 ? row.Right : row.Left, row.Y));
+        }
+        return new FarmHarvestPlan(new[] { box }, start, path.ToArray());
+    }
+
+    public static Point[] InterpolateSweep(Point tool, Point[] corners)
+    {
+        var path = new List<Point> { tool };
+        foreach (var corner in corners)
+        {
+            var from = path.Last();
+            var dx = corner.X - from.X;
+            var dy = corner.Y - from.Y;
+            var segments = (int)Math.Ceiling(Math.Sqrt(dx * dx + dy * dy) / 6);
+            for (var i = 1; i <= segments; i++)
+                path.Add(new Point(from.X + (int)Math.Round((double)i * dx / segments),
+                    from.Y + (int)Math.Round((double)i * dy / segments)));
+        }
+        return path.ToArray();
     }
 
     public static Point Center(Rectangle box) => new Point(box.Left + box.Width / 2, box.Top + box.Height / 2);

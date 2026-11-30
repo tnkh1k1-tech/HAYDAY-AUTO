@@ -127,7 +127,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v54";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v55";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -811,7 +811,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V54 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V55 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1609,17 +1609,17 @@ internal sealed class TapWindow : Form
         var harvested = false;
         for (var pass = 0; pass < 3; pass++)
         {
-            var fields = await Task.Run(() => FarmVision.FindRipeWheat(current, token), token);
-            if (fields.Length == 0) break;
+            var plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
+            if (plan == null) break;
 
+            var fields = plan.Areas;
             var crop = fields[0];
-            var center = FarmVision.Center(crop);
-            var toTap = ScanPointToPhone(center, start.PhoneSize, current.Size);
+            var toTap = ScanPointToPhone(plan.Start, start.PhoneSize, current.Size);
             status.Text = "Bot đang tìm lưỡi liềm ở cụm lúa chín…";
             await Adb.Tap(serial, toTap.X, toTap.Y, token);
 
             Point? tool = null;
-            var nearCrop = crop;
+            var nearCrop = plan.Sweep == null ? crop : new Rectangle(plan.Start, new Size(1, 1));
             nearCrop.Inflate(110, 85);
             for (var attempt = 0; attempt < 4 && !tool.HasValue; attempt++)
             {
@@ -1631,17 +1631,28 @@ internal sealed class TapWindow : Form
             if (!tool.HasValue)
                 throw new InvalidOperationException("Bot chưa xác nhận được lưỡi liềm ở ô vừa chọn. Kiểm tra ô lúa và mẫu lưỡi liềm.");
 
-            var targets = fields.Skip(1).Select(FarmVision.Center).ToList();
-            var path = new List<Point> { tool.Value, center };
-            while (targets.Count > 0 && path.Count <= 8)
+            RecordedStep drag;
+            if (plan.Sweep != null)
             {
-                var previous = path[path.Count - 1];
-                var next = targets.OrderBy(p => Math.Abs(p.X - previous.X) + Math.Abs(p.Y - previous.Y)).First();
-                path.Add(next);
-                targets.Remove(next);
+                var path = FarmVision.InterpolateSweep(tool.Value, plan.Sweep);
+                drag = new RecordedStep(path.Select(p => ScanPointToPhone(p, start.PhoneSize, current.Size)).ToArray(),
+                    (path.Length - 1) * 16);
+                saleLog?.Write("Cào ruộng theo đường zíc zắc · " + path.Length + " điểm kéo");
             }
-            var drag = new RecordedStep(path.Select(p => ScanPointToPhone(p, start.PhoneSize, current.Size)).ToArray(),
-                (path.Count - 1) * 90);
+            else
+            {
+                var targets = fields.Skip(1).Select(FarmVision.Center).ToList();
+                var path = new List<Point> { tool.Value, plan.Start };
+                while (targets.Count > 0 && path.Count <= 8)
+                {
+                    var previous = path[path.Count - 1];
+                    var next = targets.OrderBy(p => Math.Abs(p.X - previous.X) + Math.Abs(p.Y - previous.Y)).First();
+                    path.Add(next);
+                    targets.Remove(next);
+                }
+                drag = new RecordedStep(path.Select(p => ScanPointToPhone(p, start.PhoneSize, current.Size)).ToArray(),
+                    (path.Count - 1) * 90);
+            }
             status.Text = "Bot đang cào các cụm lúa trong khung…";
             using (var visible = source.TryCapture(out var reason))
             {
@@ -1650,7 +1661,8 @@ internal sealed class TapWindow : Form
             await MouseDragReplay.Play(source.Window, start.PhoneSize, drag, token);
 
             var verified = false;
-            for (var attempt = 0; attempt < 3; attempt++)
+            var harvestChecks = plan.Sweep == null ? 3 : 5;
+            for (var attempt = 0; attempt < harvestChecks; attempt++)
             {
                 await Task.Delay(attempt == 0 ? 180 : 250, token);
                 var after = await ReadFarm(serial, token, start.PhoneSize);
