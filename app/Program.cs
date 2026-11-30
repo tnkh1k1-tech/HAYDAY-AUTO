@@ -124,7 +124,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v52";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v53";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -806,7 +806,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V52 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V53 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1206,12 +1206,16 @@ internal sealed class TapWindow : Form
         if (!screen.Panel.QuantityTen)
             throw new InvalidOperationException("Ảnh ADB chưa xác nhận được 10 lúa. Anh xem số lượng trong ô đang mở.");
 
+        if (!screen.Panel.CanPublishTenWheat)
+        {
+            status.Text = prefix + "Đang chờ nút Đưa ra bán…";
+            saleLog?.Write("Đọc lại trạng thái bảng giá · " + DescribeSalePanel(screen.Panel));
+            screen = await WaitForSalePanel(serial, screen.Size, token, requirePublishReady: true);
+        }
+
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
         if (!screen.Panel.PriceOne && screen.Panel.CanLowerPrice)
         {
-            if (!screen.Panel.PublishEnabled || screen.Panel.CanIncreaseQuantity)
-                throw new InvalidOperationException("Màn hình chưa sẵn sàng để đưa 10 lúa ra bán.");
-
             saleLog?.Write("Chọn giá thấp nhất");
             await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);
             return await PublishSalePanel(serial, screen, prefix,
@@ -1287,7 +1291,7 @@ internal sealed class TapWindow : Form
 
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
-        bool adbOnly = false, bool afterPriceChange = false)
+        bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
@@ -1295,7 +1299,8 @@ internal sealed class TapWindow : Form
         var quickPriceCheck = afterPriceChange && scrcpyPriceMisses >= 2;
         saleLog?.Write(afterPriceChange
             ? "Chờ xác nhận giá 1 xu" + (quickPriceCheck ? " · ưu tiên ADB sau 4 ảnh scrcpy" : "")
-            : afterAdjustment ? "Chờ màn hình phản hồi sau khi chỉnh số lượng" :
+            : requirePublishReady ? "Chờ bảng giá sẵn sàng đăng 10 lúa" :
+            afterAdjustment ? "Chờ màn hình phản hồi sau khi chỉnh số lượng" :
             requireWheat ? "Kiểm tra lúa mì, số lượng và giá" : "Chờ màn hình đặt giá");
         void CheckPriceMiss(Bitmap frame, WheatSalePanel panel)
         {
@@ -1307,11 +1312,16 @@ internal sealed class TapWindow : Form
         if (!adbOnly)
         {
             var probes = 0;
+            bool Confirm(WheatSalePanel panel)
+            {
+                if (requirePublishReady) return panel.CanPublishTenWheat;
+                if (afterAdjustment) return panel.CanPublish;
+                return !requireWheat || (panel.WheatSelected && panel.HasReadableQuantity &&
+                    (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice));
+            }
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2)).Panel,
-                panel => afterAdjustment ? panel.CanPublish : !requireWheat ||
-                    (panel.WheatSelected && panel.HasReadableQuantity &&
-                        (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice)), token,
+                Confirm, token,
                 maxAttempts: quickPriceCheck ? 4 : int.MaxValue,
                 frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
@@ -1323,7 +1333,7 @@ internal sealed class TapWindow : Form
             }
         }
 
-        var needsQuantity = requireWheat || afterAdjustment;
+        var needsQuantity = requireWheat || afterAdjustment || requirePublishReady;
         var uncertainReads = 0;
         var checks = afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
@@ -1348,6 +1358,11 @@ internal sealed class TapWindow : Form
                 saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
                     " · " + DescribeSalePanel(screen.Panel), clock);
                 if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
+                if (requirePublishReady)
+                {
+                    if (screen.Panel.CanPublishTenWheat) return screen;
+                    continue;
+                }
                 if (afterPriceChange && screen.Panel.HasReadableQuantity)
                 {
                     scrcpyPriceMisses = priceMiss && screen.Panel.CanPublish ? scrcpyPriceMisses + 1 : 0;
@@ -1367,6 +1382,8 @@ internal sealed class TapWindow : Form
                 }
             }
         }
+        if (requirePublishReady)
+            throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity
             ? "Đã bấm chọn Lúa mì nhưng chưa xác nhận được mặt hàng trên màn hình đặt giá."
             : "Chưa nhận diện được màn hình đặt hàng bán. Anh kiểm tra quầy trong scrcpy.");
@@ -1375,7 +1392,7 @@ internal sealed class TapWindow : Form
     private static string DescribeSalePanel(WheatSalePanel panel) => panel == null
         ? "chưa nhận diện được bảng giá"
         : "lúa=" + panel.WheatSelected + " · đủ 10=" + panel.QuantityTen + " · giá 1 xu=" + panel.PriceOne +
-            " · nút đăng=" + panel.PublishEnabled;
+            " · nút đăng=" + panel.PublishEnabled + " · nút tăng số lượng=" + panel.CanIncreaseQuantity;
 
     private static bool TrySavePriceSample(Bitmap frame, WheatSalePanel panel, Size phoneSize, string fileName)
     {

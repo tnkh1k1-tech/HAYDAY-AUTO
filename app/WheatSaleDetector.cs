@@ -20,7 +20,8 @@ internal sealed class WheatSalePanel
     public bool CanLowerPrice { get; set; }
     public bool PublishEnabled { get; set; }
     public bool HasReadableQuantity => QuantityTen || CanIncreaseQuantity;
-    public bool CanPublish => PublishEnabled && WheatSelected && QuantityTen && PriceOne && !CanIncreaseQuantity;
+    public bool CanPublishTenWheat => PublishEnabled && WheatSelected && QuantityTen && !CanIncreaseQuantity;
+    public bool CanPublish => CanPublishTenWheat && PriceOne;
 }
 
 internal static partial class WheatSaleDetector
