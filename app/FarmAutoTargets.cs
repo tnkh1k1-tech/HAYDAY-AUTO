@@ -50,13 +50,14 @@ internal static class FarmAutoTargets
         return center.HasValue ? new Point(center.Value.X - 3, center.Value.Y) : (Point?)null;
     }
 
-    public static Point? FindWheatSeed(FarmFrame frame, Point previous, int spacing, CancellationToken token)
+    public static Point? FindWheatSeed(FarmFrame frame, Point previous, int spacing, Rectangle seedArea, CancellationToken token)
     {
         var center = new Point(previous.X + (int)Math.Round(spacing * 10.1),
             previous.Y - (int)Math.Round(spacing * 6.7));
         var radius = spacing * 2;
-        return Find(frame, Rectangle.FromLTRB(center.X - radius, center.Y - radius,
-            center.X + radius + 1, center.Y + radius + 1), WheatSeed, 17, token);
+        var nearby = Rectangle.FromLTRB(center.X - radius, center.Y - radius, center.X + radius + 1, center.Y + radius + 1);
+        return Find(frame, Rectangle.Intersect(nearby, seedArea), WheatSeed, 17, token) ??
+            Find(frame, seedArea, WheatSeed, 18, token);
     }
 
     private static Point? Find(FarmFrame frame, Rectangle search, (int X, int Y, Tone Tone)[] shape,

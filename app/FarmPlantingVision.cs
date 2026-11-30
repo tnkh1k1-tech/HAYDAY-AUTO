@@ -158,7 +158,10 @@ internal static class FarmPlantingVision
             }
         }
         if (samples.Count == 0) return null;
-        var start = samples.OrderBy(point => Math.Abs(point.X - width * 66 / 100) + Math.Abs(point.Y - height / 2)).First();
+        var field = areas.Aggregate(Rectangle.Union);
+        // The marked plot is near the left edge beside the red tractors in the reference view.
+        var marker = new Point(field.Left + field.Width / 8, field.Top + field.Height * 5 / 8);
+        var start = samples.OrderBy(point => Math.Abs(point.X - marker.X) + Math.Abs(point.Y - marker.Y)).First();
         return new FarmPlantingPlan(start, corners.ToArray(), samples.ToArray(), areas);
     }
 
@@ -189,7 +192,7 @@ internal static class FarmPlantingVision
     public static (Point Previous, Rectangle SeedArea, bool FirstDot, int Spacing)? FindPicker(FarmFrame frame, Point selected,
         CancellationToken token)
     {
-        var area = new Rectangle(selected.X - 190, selected.Y + 12, 295, 48);
+        var area = new Rectangle(selected.X - 190, selected.Y + 12, 380, 48);
         area.Intersect(Rectangle.Inflate(frame.Bounds, -10, -10));
         var best = 0;
         (Point, Rectangle, bool, int)? match = null;
