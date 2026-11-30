@@ -329,7 +329,7 @@ internal static class FarmPlantingVision
         var field = areas.Aggregate(Rectangle.Union);
         // The marked plot is near the left edge beside the red tractors in the reference view.
         var marker = new Point(field.Left + field.Width / 8, field.Top + field.Height * 5 / 8);
-        var anchors = new[] { marker, FarmVision.Center(field), new Point(width * 66 / 100, height / 2) };
+        var anchors = new[] { new Point(width / 2, height / 2), marker, FarmVision.Center(field) };
         var starts = new List<Point>();
         foreach (var anchor in anchors)
         {
@@ -428,7 +428,7 @@ internal static class FarmPlantingVision
     public static (Point Previous, Rectangle SeedArea, bool FirstDot, int Spacing)? FindPicker(FarmFrame frame, Point selected,
         CancellationToken token)
     {
-        var area = new Rectangle(selected.X - 190, selected.Y + 12, 380, 48);
+        var area = new Rectangle(selected.X - 190, selected.Y + 12, 380, 68);
         return FindPicker(frame, area, 15, token) ??
             FindPicker(frame, new Rectangle(selected.X - 190, selected.Y - 65, 380, 160), 22, token);
     }

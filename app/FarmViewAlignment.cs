@@ -6,7 +6,8 @@ using System.Threading;
 
 internal static class FarmViewAlignment
 {
-    public static Point? FindOffset(FarmFrame before, FarmFrame after, Rectangle[] field, CancellationToken token)
+    public static Point? FindOffset(FarmFrame before, FarmFrame after, Rectangle[] field, CancellationToken token,
+        bool wideSearch = false)
     {
         if (before.Size != after.Size) return null;
         var width = before.Size.Width;
@@ -31,8 +32,8 @@ internal static class FarmViewAlignment
         if (landmarks.Count < 30)
             return FarmVision.SameView(before, after, field) ? Point.Empty : (Point?)null;
 
-        const int maxX = 64;
-        const int maxY = 36;
+        var maxX = wideSearch ? 96 : 64;
+        var maxY = wideSearch ? 96 : 36;
         var pixels = landmarks.ToArray();
         var margin = Math.Max(4, pixels.Length / 18);
         var scores = new int[2 * maxY + 1, 2 * maxX + 1];
