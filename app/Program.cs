@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v60";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v61";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -821,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V60 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V61 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1290,11 +1290,13 @@ internal sealed class TapWindow : Form
     }
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
-        bool knownLayoutOnly)
+        bool knownLayoutOnly, WheatSalePanelReadCache cache)
     {
         var width = WheatSaleDetector.ScanWidth;
         var height = ScanHeight(phoneSize, width);
-        return WheatSaleDetector.Find(ReadRgb(frame, width, height, token), width, height, token, previous, knownLayoutOnly);
+        var pixels = ReadRgb(frame, width, height, token);
+        return cache == null ? WheatSaleDetector.Find(pixels, width, height, token, previous, knownLayoutOnly) :
+            cache.Read(pixels, new Size(width, height), previous, knownLayoutOnly, token);
     }
 
     private async Task<(WheatSalePanel Panel, Size Size, ShopSnapshot Shop)> ScanSaleStart(string serial,
@@ -1311,11 +1313,11 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
-        Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false)
+        Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false, WheatSalePanelReadCache cache = null)
     {
         var size = phoneSize ?? frame.Size;
         var layoutHint = useLayoutHint && size == lastSalePanel.Size ? lastSalePanel.Panel : null;
-        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null), token);
+        var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null, cache), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
@@ -1343,6 +1345,7 @@ internal sealed class TapWindow : Form
         if (!adbOnly)
         {
             var probes = 0;
+            var cache = new WheatSalePanelReadCache();
             var step = afterPriceChange ? SaleReadStep.AdjustPrice : afterAdjustment ? SaleReadStep.AdjustQuantity :
                 requirePublishReady ? SaleReadStep.PreparePublish : requireWheat ? SaleReadStep.SelectWheat : SaleReadStep.OpenPanel;
             bool Confirm(WheatSalePanel panel)
@@ -1353,13 +1356,15 @@ internal sealed class TapWindow : Form
                     (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice));
             }
             var fastPanel = await TryReadSaleScreen(expectedSize,
-                async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2)).Panel,
+                async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2, cache: cache)).Panel,
                 Confirm, token,
                 maxAttempts: quickPriceCheck ? 4 : int.MaxValue,
                 frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
                 onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
                 step: step);
+            if (cache.ReusedReads > 0)
+                saleLog?.Write("Dùng lại nhận diện bảng giá · " + cache.ReusedReads + " ảnh trùng");
             if (fastPanel != null)
             {
                 if (afterPriceChange) scrcpyPriceMisses = 0;

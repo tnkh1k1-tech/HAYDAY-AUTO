@@ -24,6 +24,45 @@ internal sealed class WheatSalePanel
     public bool CanPublish => CanPublishTenWheat && PriceOne;
 }
 
+internal sealed class WheatSalePanelReadCache
+{
+    private byte[] lastPixels;
+    private Size lastSize;
+    private WheatSaleDetector.Transform? lastLayout;
+    private bool lastKnownLayoutOnly;
+    private WheatSalePanel lastPanel;
+
+    public int ReusedReads { get; private set; }
+
+    public WheatSalePanel Read(byte[] pixels, Size size, WheatSalePanel previous, bool knownLayoutOnly,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        WheatSaleDetector.Transform? layout = previous?.Layout;
+        if (lastPixels != null && lastSize == size && lastKnownLayoutOnly == knownLayoutOnly &&
+            Nullable.Equals(lastLayout, layout) && SamePixels(lastPixels, pixels))
+        {
+            ReusedReads++;
+            return lastPanel;
+        }
+
+        lastPanel = WheatSaleDetector.Find(pixels, size.Width, size.Height, token, previous, knownLayoutOnly);
+        lastPixels = pixels;
+        lastSize = size;
+        lastLayout = layout;
+        lastKnownLayoutOnly = knownLayoutOnly;
+        return lastPanel;
+    }
+
+    private static bool SamePixels(byte[] before, byte[] current)
+    {
+        if (before.Length != current.Length) return false;
+        for (var i = 0; i < before.Length; i++)
+            if (before[i] != current[i]) return false;
+        return true;
+    }
+}
+
 internal static partial class WheatSaleDetector
 {
     public const int ScanWidth = 960;
@@ -190,26 +229,36 @@ internal static partial class WheatSaleDetector
         private const byte Wheat = 2;
         private const byte Gold = 4;
         private const byte Gray = 8;
+        private const byte Classified = 16;
         private readonly int width, height;
+        private readonly byte[] rgb;
         private readonly byte[] colors;
 
         public SaleFrame(byte[] rgb, int width, int height)
         {
             this.width = width;
             this.height = height;
+            this.rgb = rgb;
             colors = new byte[width * height];
-            for (var i = 0; i < colors.Length; i++)
-            {
-                var position = 3 * i;
-                var r = rgb[position];
-                var g = rgb[position + 1];
-                var b = rgb[position + 2];
-                if (r < 140 && g < 135 && b < 130) colors[i] |= Ink;
-                if (r > 204 && g > 154 && b < 119 && g - b > 45 && r - b > 88) colors[i] |= Wheat;
-                if (r > 190 && g > 130 && b < 110) colors[i] |= Gold;
-                if (r >= 132 && r <= 242 && Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 18)
-                    colors[i] |= Gray;
-            }
+        }
+
+        private byte GetColors(int index)
+        {
+            var color = colors[index];
+            if ((color & Classified) != 0) return color;
+
+            var position = 3 * index;
+            var r = rgb[position];
+            var g = rgb[position + 1];
+            var b = rgb[position + 2];
+            color = Classified;
+            if (r < 140 && g < 135 && b < 130) color |= Ink;
+            if (r > 204 && g > 154 && b < 119 && g - b > 45 && r - b > 88) color |= Wheat;
+            if (r > 190 && g > 130 && b < 110) color |= Gold;
+            if (r >= 132 && r <= 242 && Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 18)
+                color |= Gray;
+            colors[index] = color;
+            return color;
         }
 
         public bool HasPublishButton(Transform map) =>
@@ -285,7 +334,7 @@ internal static partial class WheatSaleDetector
 
         private bool PixelMatches(Point point, byte color, bool present) =>
             point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height &&
-            ((colors[point.Y * width + point.X] & color) != 0) == present;
+            ((GetColors(point.Y * width + point.X) & color) != 0) == present;
     }
 
     private sealed class Shape
