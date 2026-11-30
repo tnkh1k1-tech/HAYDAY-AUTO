@@ -114,10 +114,22 @@ internal static class ShopSweep
         return bestShift;
     }
 
-    public static bool HasSettled(byte[] before, byte[] after, int width, Rectangle area) =>
-        Difference(before, after, width, area, 0, threshold: 46) <= .02;
+    public static bool HasSettled(byte[] before, byte[] after, int width, Rectangle area)
+    {
+        if (area.Width <= 0 || area.Height <= 0) return false;
+        var samples = ((area.Width + 1) / 2) * ((area.Height + 1) / 2);
+        var allowedChanges = samples / 50;
+        var changes = 0;
+        for (var y = area.Top; y < area.Bottom; y += 2)
+        for (var x = area.Left; x < area.Right; x += 2)
+        {
+            var pixel = (y * width + x) * 3;
+            if (PixelDifference(before, after, pixel, pixel) >= 46 && ++changes > allowedChanges) return false;
+        }
+        return true;
+    }
 
-    private static double Difference(byte[] before, byte[] after, int width, Rectangle area, int offset, int threshold = 69)
+    private static double Difference(byte[] before, byte[] after, int width, Rectangle area, int offset)
     {
         var changes = 0;
         var sampled = 0;
@@ -126,12 +138,13 @@ internal static class ShopSweep
         {
             var p = (y * width + x) * 3;
             var previous = p + 3 * offset;
-            var difference = Math.Abs(before[previous] - after[p]) +
-                Math.Abs(before[previous + 1] - after[p + 1]) +
-                Math.Abs(before[previous + 2] - after[p + 2]);
-            if (difference >= threshold) changes++;
+            if (PixelDifference(before, after, previous, p) >= 69) changes++;
             sampled++;
         }
         return (double)changes / sampled;
     }
+
+    private static int PixelDifference(byte[] before, byte[] after, int previous, int current) =>
+        Math.Abs(before[previous] - after[current]) + Math.Abs(before[previous + 1] - after[current + 1]) +
+        Math.Abs(before[previous + 2] - after[current + 2]);
 }

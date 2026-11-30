@@ -29,7 +29,7 @@ internal sealed class TapWindow : Form
 {
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
-    private static readonly int[] ShopSettleFrameTimes = { 110, 190, 300, 450 };
+    private static readonly int[] ShopSettleFrameTimes = { 80, 150, 280, 450 };
     private enum SaleReadStep { OpenPanel, SelectWheat, PreparePublish, AdjustQuantity, AdjustPrice, ReturnToShop }
 
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v59";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v60";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -821,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V59 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V60 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1101,11 +1101,13 @@ internal sealed class TapWindow : Form
             if (!ShopSweep.TryGetSwipe(before, revealRight, attempt > 0, out var start, out var end, out var area))
                 throw new InvalidOperationException("Chưa xác nhận được vị trí quầy để kéo ngang.");
 
+            var swipeDuration = attempt == 0 ? 320 : 480;
             var from = ScanPointToPhone(start, before.PhoneSize, before.ScanSize);
             var to = ScanPointToPhone(end, before.PhoneSize, before.ScanSize);
-            saleLog?.Write("Kéo quầy sang " + (revealRight ? "phải" : "trái") + " #" + (attempt + 1));
+            saleLog?.Write("Kéo quầy sang " + (revealRight ? "phải" : "trái") + " #" + (attempt + 1) +
+                " · đặt " + swipeDuration + " ms");
             var swipeClock = Stopwatch.StartNew();
-            await Adb.Swipe(serial, from.X, from.Y, to.X, to.Y, 480, token);
+            await Adb.Swipe(serial, from.X, from.Y, to.X, to.Y, swipeDuration, token);
             saleLog?.Write("ADB xác nhận lệnh kéo", swipeClock);
             var settle = Stopwatch.StartNew();
             var distance = Math.Abs(start.X - end.X);
