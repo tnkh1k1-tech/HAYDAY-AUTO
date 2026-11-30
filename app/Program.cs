@@ -137,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v81";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v82";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -874,7 +874,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V81 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V82 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1908,21 +1908,39 @@ internal sealed class TapWindow : Form
 
             Point? tool = null;
             var pickerOffset = Point.Empty;
-            for (var attempt = 0; attempt < 4 && !tool.HasValue; attempt++)
+            (Point Tool, Point Offset)? previousMatch = null;
+            for (var attempt = 0; attempt < 6 && !tool.HasValue; attempt++)
             {
-                await Task.Delay(attempt == 0 ? 120 : 200, token);
+                await Task.Delay(attempt == 0 ? 120 : previousMatch.HasValue ? 110 : 180, token);
                 var panel = await ReadFarm(serial, token, start.PhoneSize);
-                var offset = await FindFarmOffset(current, panel.Frame, fields, token);
-                if (!offset.HasValue) continue;
+                var offset = await FindFarmOffset(current, panel.Frame, fields, token) ??
+                    await FindFarmAnchorOffset(current, panel.Frame, fields, token);
+                if (!offset.HasValue)
+                {
+                    previousMatch = null;
+                    continue;
+                }
                 var before = FarmViewAlignment.MoveFrame(current, offset.Value);
                 var nearCrop = new Rectangle(FarmViewAlignment.Move(plan.Start, offset.Value), new Size(1, 1));
                 nearCrop.Inflate(110, 85);
-                tool = await Task.Run(() => FarmAutoTargets.FindSickle(before, panel.Frame, nearCrop, token) ??
+                var match = await Task.Run(() => FarmAutoTargets.FindSickle(before, panel.Frame, nearCrop, token) ??
                     (sickle == null ? (Point?)null : FarmVision.FindTemplate(panel.Frame, sickle, nearCrop, token)), token);
-                if (tool.HasValue) pickerOffset = offset.Value;
+                if (!match.HasValue)
+                {
+                    previousMatch = null;
+                    continue;
+                }
+                if (previousMatch.HasValue && PickerIsStable(previousMatch.Value, match.Value, offset.Value))
+                {
+                    tool = match.Value;
+                    pickerOffset = offset.Value;
+                }
+                previousMatch = (match.Value, offset.Value);
             }
             if (!tool.HasValue)
-                throw new InvalidOperationException("Bot chưa nhận diện được lưỡi liềm ở ô vừa chọn trong khung ruộng.");
+                throw new InvalidOperationException(previousMatch.HasValue
+                    ? "Camera hoặc lưỡi liềm còn dịch chuyển. Bot chưa bắt đầu kéo cào."
+                    : "Bot chưa nhận diện được lưỡi liềm ở ô vừa chọn trong khung ruộng.");
 
             var corners = plan.Sweep.Select(point => FarmViewAlignment.Move(point, pickerOffset))
                 .Where(Rectangle.Inflate(current.Bounds, -4, -4).Contains).ToArray();
@@ -1939,7 +1957,8 @@ internal sealed class TapWindow : Form
             {
                 await Task.Delay(attempt == 0 ? 180 : 250, token);
                 var after = await ReadFarm(serial, token, start.PhoneSize);
-                var offset = await FindFarmOffset(current, after.Frame, fields, token);
+                var offset = await FindFarmOffset(current, after.Frame, fields, token) ??
+                    await FindFarmAnchorOffset(current, after.Frame, fields, token);
                 if (!offset.HasValue) continue;
                 var back = new Point(-offset.Value.X, -offset.Value.Y);
                 var commonView = FarmViewAlignment.VisibleInReference(after.Frame.Bounds, offset.Value);
@@ -1982,7 +2001,11 @@ internal sealed class TapWindow : Form
     private static Task<Point?> FindFarmAnchorOffset(FarmFrame anchor, FarmFrame frame, Rectangle[] fields,
         CancellationToken token) => Task.Run(() =>
             FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true) ??
-            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true, tractorsOnly: true), token);
+            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true, tractorsOnly: true) ??
+            FarmViewAlignment.FindBackgroundOffset(anchor, frame, fields, token), token);
+
+    private static bool PickerIsStable((Point Tool, Point Offset) previous, Point tool, Point offset) =>
+        previous.Offset == offset && Math.Abs(previous.Tool.X - tool.X) <= 3 && Math.Abs(previous.Tool.Y - tool.Y) <= 3;
 
     private async Task<(FarmFrame Frame, Point? Offset)> WaitForFarmToSettle(string serial, Size phone, FarmFrame current,
         Point cameraOffset, Rectangle[] harvested, CancellationToken token, bool waitBeforePlanting = true)
@@ -1997,7 +2020,7 @@ internal sealed class TapWindow : Form
                 ? FarmViewAlignment.MoveAreas(harvested, offset.Value, current.Bounds)
                 : Array.Empty<Rectangle>();
             var move = await FindFarmOffset(current, fresh, field, token) ??
-                await FindFarmOffset(current, fresh, field, token, wideSearch: true);
+                await FindFarmAnchorOffset(current, fresh, field, token);
             offset = offset.HasValue && move.HasValue ? FarmViewAlignment.Move(offset.Value, move.Value) : (Point?)null;
             still = move.HasValue && move.Value.IsEmpty ? still + 1 : 0;
             if (still == 2) return (fresh, offset);
@@ -2214,7 +2237,7 @@ internal sealed class TapWindow : Form
             {
                 await Task.Delay(attempt == 0 ? 180 : previousMatch.HasValue ? 120 : 200, token);
                 (frame, _) = await ReadFarm(serial, token, phone);
-                var viewOffset = await FindFarmOffset(empty, frame, plan.Areas, token, wideSearch: true) ??
+                var viewOffset = await FindFarmAnchorOffset(empty, frame, plan.Areas, token) ??
                     await FindFarmOffset(empty, frame, Array.Empty<Rectangle>(), token, wideSearch: true);
                 if (viewOffset.HasValue) currentSelection = FarmViewAlignment.Move(selected, viewOffset.Value);
                 var picker = await Task.Run(() => FarmPlantingVision.FindPicker(frame, currentSelection, token), token);
@@ -2234,7 +2257,7 @@ internal sealed class TapWindow : Form
                     pickerArea.Inflate(8, 28);
                     pickerArea.Offset(selected.X - currentSelection.X, selected.Y - currentSelection.Y);
                     var excluded = plan.Areas.Concat(new[] { pickerArea }).ToArray();
-                    viewOffset = await FindFarmOffset(empty, frame, excluded, token, wideSearch: true);
+                    viewOffset = await FindFarmAnchorOffset(empty, frame, excluded, token);
                 }
                 offset = viewOffset;
                 if (!offset.HasValue)
@@ -2249,9 +2272,7 @@ internal sealed class TapWindow : Form
                         (seed == null ? (Point?)null : FarmVision.FindTemplate(frame, seed, panel.SeedArea, token)), token);
                     if (point.HasValue)
                     {
-                        var stable = previousMatch.HasValue && previousMatch.Value.Offset == offset.Value &&
-                            Math.Abs(previousMatch.Value.Seed.X - point.Value.X) <= 3 &&
-                            Math.Abs(previousMatch.Value.Seed.Y - point.Value.Y) <= 3;
+                        var stable = previousMatch.HasValue && PickerIsStable(previousMatch.Value, point.Value, offset.Value);
                         previousMatch = (point.Value, offset.Value);
                         if (!stable) continue;
                         var plot = FarmViewAlignment.Move(selected, offset.Value);
