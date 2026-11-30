@@ -27,6 +27,23 @@ internal static class Adb
     public static Task<byte[]> Capture(string device, CancellationToken token) =>
         Run(Target(device) + " exec-out screencap -p", token);
 
+    public static Task<byte[]> CaptureRaw(string device, CancellationToken token) =>
+        Run(Target(device) + " exec-out screencap", token);
+
+    public static async Task<bool> IsUsbDevice(string device, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(device)) return false;
+        try
+        {
+            var serial = Encoding.UTF8.GetString(await Run("-d get-serialno", token).ConfigureAwait(false)).Trim();
+            return string.Equals(serial, device, StringComparison.Ordinal);
+        }
+        catch (Exception error) when (error is InvalidOperationException || error is TimeoutException)
+        {
+            return false;
+        }
+    }
+
     public static Task<byte[]> TapAndCapture(string device, int x, int y, CancellationToken token) =>
         Run(Target(device) + string.Format(CultureInfo.InvariantCulture,
             " exec-out \"input tap {0} {1} >/dev/null && sleep 0.04 && exec screencap -p\"", x, y), token);

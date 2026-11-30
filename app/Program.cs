@@ -90,6 +90,7 @@ internal sealed class TapWindow : Form
     private AdbSaleCapture saleCapture = new AdbSaleCapture();
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
+    private string saleRawCaptureDevice;
     private ScrcpySaleScreen saleScreen;
     private bool selling;
     private IntPtr saleWindowCandidate;
@@ -123,7 +124,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v48";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v50";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -501,6 +502,13 @@ internal sealed class TapWindow : Form
             saleCapture.UseSeparateCapture();
         }
 
+        if (saleRawCaptureDevice != null && serial == saleRawCaptureDevice)
+        {
+            var raw = await CaptureUsbSaleFrame(serial, token);
+            if (raw != null) return await BindSaleWindow(raw, token);
+            saleRawCaptureDevice = null;
+        }
+
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (attempt > 0) await Task.Delay(80, token);
@@ -511,6 +519,25 @@ internal sealed class TapWindow : Form
             return await BindSaleWindow(fresh, token);
         }
         throw new InvalidOperationException("Ảnh chụp từ ADB không đọc được. Anh kiểm tra kết nối điện thoại rồi thử Chụp màn hình.");
+    }
+
+    private async Task<Bitmap> CaptureUsbSaleFrame(string serial, CancellationToken token)
+    {
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            var bytes = await Adb.CaptureRaw(serial, token);
+            var frame = await Task.Run(() => AdbRawScreenshot.Decode(bytes, token), token);
+            saleLog?.Write(frame != null ? "Chụp và đọc ảnh ADB USB không nén" :
+                "Định dạng ảnh ADB USB không hỗ trợ · chuyển sang PNG", clock);
+            return frame;
+        }
+        catch (Exception error) when (error is InvalidOperationException || error is TimeoutException ||
+            error is ArgumentException || error is ExternalException)
+        {
+            saleLog?.Write("Không đọc được ảnh ADB USB không nén · chuyển sang PNG · " + error.GetType().Name, clock);
+            return null;
+        }
     }
 
     private async Task<Bitmap> BindSaleWindow(Bitmap fresh, CancellationToken token)
@@ -731,7 +758,7 @@ internal sealed class TapWindow : Form
         CancellationToken token)
     {
         var point = ScanPointToPhone(center, phone, new Size(width, ScanHeight(phone, width)));
-        if (saleScreen == null)
+        if (saleScreen == null && saleRawCaptureDevice != serial)
         {
             var clock = Stopwatch.StartNew();
             var result = await saleCapture.Tap(serial, point.X, point.Y, token);
@@ -744,7 +771,7 @@ internal sealed class TapWindow : Form
 
     private async Task TapSalePoint(string serial, Point point, CancellationToken token)
     {
-        if (saleScreen != null && !triedSaleTapSession)
+        if (!triedSaleTapSession && (saleScreen != null || saleRawCaptureDevice == serial))
         {
             triedSaleTapSession = true;
             var setup = Stopwatch.StartNew();
@@ -779,7 +806,13 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V48 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V50 · " + name);
+            var serial = Device;
+            if (await Adb.IsUsbDevice(serial, token))
+            {
+                saleRawCaptureDevice = serial;
+                saleLog?.Write("Kết nối USB · ưu tiên ảnh ADB không nén khi cần chụp điện thoại");
+            }
             if (devices.Items.Count == 1 && toggleRecordingInstalled)
             {
                 saleWindowCandidate = ScrcpyWindow.FindSaleWindow();
@@ -817,6 +850,7 @@ internal sealed class TapWindow : Form
             saleLog = null;
             saleTapSession?.Dispose();
             saleTapSession = null;
+            saleRawCaptureDevice = null;
             saleScreen = null;
             saleWindowCandidate = IntPtr.Zero;
             selling = false;
@@ -1182,9 +1216,13 @@ internal sealed class TapWindow : Form
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
         if (!screen.Panel.PriceOne && screen.Panel.CanLowerPrice)
         {
+            if (!screen.Panel.PublishEnabled || screen.Panel.CanIncreaseQuantity)
+                throw new InvalidOperationException("Màn hình chưa sẵn sàng để đưa 10 lúa ra bán.");
+
             saleLog?.Write("Chọn giá thấp nhất");
             await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);
-            screen = await WaitForSalePanel(serial, screen.Size, token, afterAdjustment: true, afterPriceChange: true);
+            return await PublishSalePanel(serial, screen, prefix,
+                "Đã gửi lệnh chọn giá thấp nhất · bấm Đưa ra bán ngay", token);
         }
         for (var i = 0; i < 35 && !screen.Panel.PriceOne && screen.Panel.CanDecreasePrice; i++)
         {
@@ -1199,9 +1237,16 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Chưa xác nhận được Lúa mì, số lượng 10 và giá 1 xu cùng lúc.");
         }
 
+        return await PublishSalePanel(serial, screen, prefix, "Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán", token);
+    }
+
+    private Task<byte[]> PublishSalePanel(string serial, (WheatSalePanel Panel, Size Size) screen, string prefix,
+        string logMessage, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         status.Text = prefix + "Đang bấm Đưa ra bán…";
-        saleLog?.Write("Đã xác nhận 10 lúa, 1 xu · bấm Đưa ra bán");
-        return await TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
+        saleLog?.Write(logMessage);
+        return TapAndCaptureScanPoint(serial, screen.Panel.Publish, screen.Size, WheatSaleDetector.ScanWidth, token);
     }
 
     private static void RequireWheat(WheatSalePanel panel)
