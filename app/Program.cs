@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v62";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v63";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -821,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V62 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V63 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1754,31 +1754,28 @@ internal sealed class TapWindow : Form
         await Task.Delay(280, token);
         var (empty, phone) = await ReadFarm(serial, token, source.PhoneSize);
         var fieldOffset = await Task.Run(() => FarmViewAlignment.FindOffset(ripe, empty, harvested, token), token);
-        if (!fieldOffset.HasValue)
-            throw new InvalidOperationException("Khung ruộng đã đổi nên bot chưa gieo lại.");
+        var useBareField = resumeFromBareField || !fieldOffset.HasValue;
 
-        FarmPlantingPlan BuildPlan(FarmFrame soil, Point offset) => resumeFromBareField
+        FarmPlantingPlan BuildPlan(FarmFrame soil, Point offset) => useBareField
             ? FarmPlantingVision.PlanBareField(soil, token)
             : FarmPlantingVision.Plan(FarmViewAlignment.MoveFrame(ripe, offset), soil,
                 FarmViewAlignment.MoveAreas(harvested, offset, soil.Bounds), token);
 
-        var plan = await Task.Run(() => BuildPlan(empty, fieldOffset.Value), token);
+        var plan = await Task.Run(() => BuildPlan(empty, fieldOffset.GetValueOrDefault()), token);
+        if (plan == null && !useBareField)
+        {
+            useBareField = true;
+            plan = await Task.Run(() => FarmPlantingVision.PlanBareField(empty, token), token);
+        }
         if (plan == null)
             throw new InvalidOperationException("Bot chưa nhận diện được vùng đất trống để gieo lại.");
 
-        var target = ScanPointToPhone(plan.Start, phone, empty.Size);
-        saleLog?.Write("Chọn ô đất trống gần mốc bên trái ruộng · " + target.X + ", " + target.Y);
-        status.Text = "Bot đang mở bảng hạt giống và tìm lúa mì…";
-        await Adb.Tap(serial, target.X, target.Y, token);
-        var seedLocation = await FindWheatSeed(serial, phone, plan.Start, seed, empty, plan.Areas, token);
-        if (!seedLocation.HasValue)
-            throw new InvalidOperationException("Bot chưa nhận diện được hạt lúa mì trong bảng gieo.");
-
-        var (seedPoint, pickerOffset) = seedLocation.Value;
+        if (useBareField) saleLog?.Write("Dò lại vùng đất trống trên ảnh hiện tại trước khi mở bảng gieo");
+        var (seedPoint, pickerOffset) = await FindWheatSeed(serial, phone, plan, seed, empty, token);
         if (!pickerOffset.IsEmpty)
         {
             var moved = FarmViewAlignment.MoveFrame(empty, pickerOffset);
-            var totalOffset = FarmViewAlignment.Move(fieldOffset.Value, pickerOffset);
+            var totalOffset = FarmViewAlignment.Move(fieldOffset.GetValueOrDefault(), pickerOffset);
             plan = await Task.Run(() => BuildPlan(moved, totalOffset), token);
             if (plan == null)
                 throw new InvalidOperationException("Camera đã dịch. Bot chưa tìm lại được vùng đất trống để kéo gieo.");
@@ -1811,34 +1808,67 @@ internal sealed class TapWindow : Form
         throw new InvalidOperationException("Đã kéo gieo lúa. Bot chưa xác nhận được mạ trên vùng vừa cào nên chưa mở quầy.");
     }
 
-    private async Task<(Point Seed, Point Offset)?> FindWheatSeed(string serial, Size phone, Point selected, FarmFrame seed,
-        FarmFrame empty, Rectangle[] harvested, CancellationToken token)
+    private async Task<(Point Seed, Point Offset)> FindWheatSeed(string serial, Size phone, FarmPlantingPlan plan,
+        FarmFrame seed, FarmFrame empty, CancellationToken token)
     {
+        var frame = empty;
+        Point? offset = Point.Empty;
         var pageChanges = 0;
-        for (var attempt = 0; attempt < 11; attempt++)
+        foreach (var selected in plan.Starts)
         {
-            await Task.Delay(attempt == 0 ? 180 : 240, token);
-            var (frame, _) = await ReadFarm(serial, token, phone);
-            var offset = await Task.Run(() => FarmViewAlignment.FindOffset(empty, frame, harvested, token), token);
-            if (!offset.HasValue) continue;
+            if (!offset.HasValue) break;
             var currentSelection = FarmViewAlignment.Move(selected, offset.Value);
-            var picker = await Task.Run(() => FarmPlantingVision.FindPicker(frame, currentSelection, token), token);
-            if (!picker.HasValue) continue;
+            if (!FarmPlantingVision.IsPlantingTarget(frame, currentSelection)) continue;
+            var target = ScanPointToPhone(currentSelection, phone, frame.Size);
+            status.Text = "Bot đang mở bảng hạt giống…";
+            saleLog?.Write("Thử mở bảng hạt giống ở ô đất trống · " + target.X + ", " + target.Y);
+            await Adb.Tap(serial, target.X, target.Y, token);
 
-            var panel = picker.Value;
-            if (panel.FirstDot)
+            var pickerSeen = false;
+            for (var attempt = 0; attempt < (pickerSeen ? 11 : 4); attempt++)
             {
-                var point = await Task.Run(() => FarmAutoTargets.FindWheatSeed(frame, panel.Previous, panel.Spacing, panel.SeedArea, token) ??
-                    (seed == null ? (Point?)null : FarmVision.FindTemplate(frame, seed, panel.SeedArea, token)), token);
-                if (point.HasValue) return (point.Value, offset.Value);
-            }
-            if (pageChanges == 7) break;
+                await Task.Delay(attempt == 0 ? 180 : 240, token);
+                (frame, _) = await ReadFarm(serial, token, phone);
+                var viewOffset = await Task.Run(() => FarmViewAlignment.FindOffset(empty, frame, plan.Areas, token), token);
+                if (viewOffset.HasValue) currentSelection = FarmViewAlignment.Move(selected, viewOffset.Value);
+                var picker = await Task.Run(() => FarmPlantingVision.FindPicker(frame, currentSelection, token), token);
+                if (!picker.HasValue)
+                {
+                    offset = viewOffset;
+                    continue;
+                }
 
-            var previous = ScanPointToPhone(panel.Previous, phone, frame.Size);
-            await Adb.Tap(serial, previous.X, previous.Y, token);
-            pageChanges++;
+                if (!pickerSeen) saleLog?.Write("Đã nhận diện bảng hạt giống");
+                pickerSeen = true;
+                var panel = picker.Value;
+                if (!viewOffset.HasValue)
+                {
+                    var pickerArea = panel.SeedArea;
+                    pickerArea.Inflate(8, 28);
+                    pickerArea.Offset(selected.X - currentSelection.X, selected.Y - currentSelection.Y);
+                    var excluded = plan.Areas.Concat(new[] { pickerArea }).ToArray();
+                    viewOffset = await Task.Run(() => FarmViewAlignment.FindOffset(empty, frame, excluded, token), token);
+                }
+                offset = viewOffset;
+                if (!offset.HasValue) continue;
+
+                if (panel.FirstDot)
+                {
+                    var point = await Task.Run(() => FarmAutoTargets.FindWheatSeed(frame, panel.Previous, panel.Spacing, panel.SeedArea, token) ??
+                        (seed == null ? (Point?)null : FarmVision.FindTemplate(frame, seed, panel.SeedArea, token)), token);
+                    if (point.HasValue) return (point.Value, offset.Value);
+                }
+                if (pageChanges == 7) break;
+                var previous = ScanPointToPhone(panel.Previous, phone, frame.Size);
+                await Adb.Tap(serial, previous.X, previous.Y, token);
+                pageChanges++;
+            }
+            if (pickerSeen)
+                throw new InvalidOperationException(offset.HasValue
+                    ? "Bảng hạt giống đã mở, nhưng bot chưa nhận ra hạt lúa mì."
+                    : "Bảng hạt giống đã mở, nhưng bot chưa căn lại được mốc ruộng.");
         }
-        return null;
+        throw new InvalidOperationException("Bot chưa mở được bảng hạt giống từ các ô đất trống đã kiểm tra.");
     }
 
     private void DrawPreview(Graphics graphics)

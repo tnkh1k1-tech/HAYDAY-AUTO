@@ -6,15 +6,15 @@ using System.Threading;
 
 internal sealed class FarmPlantingPlan
 {
-    public FarmPlantingPlan(Point start, Point[] sweep, Point[] samples, Rectangle[] areas)
+    public FarmPlantingPlan(Point[] starts, Point[] sweep, Point[] samples, Rectangle[] areas)
     {
-        Start = start;
+        Starts = starts;
         Sweep = sweep;
         Samples = samples;
         Areas = areas;
     }
 
-    public Point Start { get; }
+    public Point[] Starts { get; }
     public Point[] Sweep { get; }
     public Point[] Samples { get; }
     public Rectangle[] Areas { get; }
@@ -161,8 +161,31 @@ internal static class FarmPlantingVision
         var field = areas.Aggregate(Rectangle.Union);
         // The marked plot is near the left edge beside the red tractors in the reference view.
         var marker = new Point(field.Left + field.Width / 8, field.Top + field.Height * 5 / 8);
-        var start = samples.OrderBy(point => Math.Abs(point.X - marker.X) + Math.Abs(point.Y - marker.Y)).First();
-        return new FarmPlantingPlan(start, corners.ToArray(), samples.ToArray(), areas);
+        var anchors = new[] { marker, FarmVision.Center(field), new Point(width * 66 / 100, height / 2) };
+        var starts = new List<Point>();
+        foreach (var anchor in anchors)
+        {
+            var next = samples.Where(point => Neighborhood(plantingSoil, width, point.X, point.Y, radius: 2) >= 17 &&
+                    starts.All(existing => Math.Abs(existing.X - point.X) + Math.Abs(existing.Y - point.Y) >= 22))
+                .OrderBy(point => Math.Abs(point.X - anchor.X) + Math.Abs(point.Y - anchor.Y))
+                .Select(point => (Point?)point).FirstOrDefault();
+            if (next.HasValue) starts.Add(next.Value);
+        }
+        if (starts.Count == 0)
+            starts.Add(samples.OrderBy(point => Math.Abs(point.X - marker.X) + Math.Abs(point.Y - marker.Y)).First());
+        return new FarmPlantingPlan(starts.ToArray(), corners.ToArray(), samples.ToArray(), areas);
+    }
+
+    public static bool IsPlantingTarget(FarmFrame frame, Point point)
+    {
+        if (!Rectangle.Inflate(frame.Bounds, -3, -3).Contains(point)) return false;
+        var soil = 0;
+        for (var dy = -2; dy <= 2; dy++)
+        for (var dx = -2; dx <= 2; dx++)
+        {
+            if (IsSoil(frame.Pixels, ((point.Y + dy) * frame.Size.Width + point.X + dx) * 3)) soil++;
+        }
+        return soil >= 14;
     }
 
     public static bool WasPlanted(FarmFrame empty, FarmFrame current, FarmPlantingPlan plan)
@@ -193,6 +216,13 @@ internal static class FarmPlantingVision
         CancellationToken token)
     {
         var area = new Rectangle(selected.X - 190, selected.Y + 12, 380, 48);
+        return FindPicker(frame, area, 15, token) ??
+            FindPicker(frame, new Rectangle(selected.X - 190, selected.Y - 65, 380, 160), 22, token);
+    }
+
+    private static (Point Previous, Rectangle SeedArea, bool FirstDot, int Spacing)? FindPicker(FarmFrame frame, Rectangle area,
+        int minimumScore, CancellationToken token)
+    {
         area.Intersect(Rectangle.Inflate(frame.Bounds, -10, -10));
         var best = 0;
         (Point, Rectangle, bool, int)? match = null;
@@ -223,7 +253,7 @@ internal static class FarmPlantingVision
                         dots++;
                         score += ring;
                     }
-                    if (dots != 4 || filled != 1 || score < 15 || score <= best) continue;
+                    if (dots != 4 || filled != 1 || score < minimumScore || score <= best) continue;
                     best = score;
                     var seeds = Rectangle.FromLTRB(left - 2 * spacing, y - 13 * spacing,
                         right + 5 * spacing, y - 2 * spacing);
