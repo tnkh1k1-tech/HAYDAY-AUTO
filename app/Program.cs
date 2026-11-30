@@ -33,6 +33,7 @@ internal sealed class TapWindow : Form
     private static readonly int[] ShopSettleFrameTimes = { 80, 150, 280, 450 };
     private static readonly int[] FarmShopOpenFrameTimes = { 80, 170, 320 };
     private enum SaleReadStep { OpenPanel, SelectWheat, PreparePublish, AdjustQuantity, AdjustPrice, ReturnToShop }
+    private enum UsbCaptureMode { Raw, MeasureRaw, TryGzip, Gzip }
 
     private readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Button detect = ButtonFor("Tìm điện thoại");
@@ -96,6 +97,8 @@ internal sealed class TapWindow : Form
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
     private string saleRawCaptureDevice;
+    private UsbCaptureMode usbCaptureMode;
+    private long usbRawMilliseconds;
     private ScrcpySaleScreen saleScreen;
     private bool selling;
     private IntPtr saleWindowCandidate;
@@ -130,7 +133,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v72";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v73";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -530,20 +533,51 @@ internal sealed class TapWindow : Form
 
     private async Task<Bitmap> CaptureUsbSaleFrame(string serial, CancellationToken token)
     {
+        if (usbCaptureMode == UsbCaptureMode.TryGzip || usbCaptureMode == UsbCaptureMode.Gzip)
+        {
+            var compressed = await TryCaptureUsbSaleFrame(serial, token, compressed: true);
+            if (compressed.Frame != null)
+            {
+                if (usbCaptureMode == UsbCaptureMode.TryGzip)
+                {
+                    usbCaptureMode = compressed.Milliseconds + 15 < usbRawMilliseconds ? UsbCaptureMode.Gzip : UsbCaptureMode.Raw;
+                    saleLog?.Write("Chọn ảnh ADB USB " + (usbCaptureMode == UsbCaptureMode.Gzip ? "gzip" : "không nén") +
+                        " · so sánh " + usbRawMilliseconds + " ms không nén / " + compressed.Milliseconds + " ms gzip");
+                }
+                return compressed.Frame;
+            }
+            usbCaptureMode = UsbCaptureMode.Raw;
+        }
+
+        var raw = await TryCaptureUsbSaleFrame(serial, token, compressed: false);
+        if (raw.Frame != null && usbCaptureMode == UsbCaptureMode.MeasureRaw)
+        {
+            usbRawMilliseconds = raw.Milliseconds;
+            usbCaptureMode = UsbCaptureMode.TryGzip;
+        }
+        return raw.Frame;
+    }
+
+    private async Task<(Bitmap Frame, long Milliseconds)> TryCaptureUsbSaleFrame(string serial, CancellationToken token,
+        bool compressed)
+    {
         var clock = Stopwatch.StartNew();
+        var mode = compressed ? "gzip" : "không nén";
         try
         {
-            var bytes = await Adb.CaptureRaw(serial, token);
-            var frame = await Task.Run(() => AdbRawScreenshot.Decode(bytes, token), token);
-            saleLog?.Write(frame != null ? "Chụp và đọc ảnh ADB USB không nén" :
-                "Định dạng ảnh ADB USB không hỗ trợ · chuyển sang PNG", clock);
-            return frame;
+            var bytes = await (compressed ? Adb.CaptureCompressedRaw(serial, token) : Adb.CaptureRaw(serial, token));
+            var frame = await Task.Run(() => compressed ? AdbRawScreenshot.DecodeCompressed(bytes, token) :
+                AdbRawScreenshot.Decode(bytes, token), token);
+            var milliseconds = clock.ElapsedMilliseconds;
+            saleLog?.Write(frame != null ? "Chụp và đọc ảnh ADB USB " + mode + " · " + bytes.Length / 1024 + " KiB" :
+                "Định dạng ảnh ADB USB " + mode + " không hợp lệ", clock);
+            return (frame, milliseconds);
         }
         catch (Exception error) when (error is InvalidOperationException || error is TimeoutException ||
-            error is ArgumentException || error is ExternalException)
+            error is ArgumentException || error is ExternalException || error is IOException || error is InvalidDataException)
         {
-            saleLog?.Write("Không đọc được ảnh ADB USB không nén · chuyển sang PNG · " + error.GetType().Name, clock);
-            return null;
+            saleLog?.Write("Không đọc được ảnh ADB USB " + mode + " · " + error.GetType().Name, clock);
+            return default;
         }
     }
 
@@ -821,6 +855,7 @@ internal sealed class TapWindow : Form
         fastSaleChecks = 0;
         saleFrameMisses = 0;
         consecutiveSaleReadMisses.Clear();
+        usbCaptureMode = UsbCaptureMode.Raw;
         scrcpyPriceMisses = 0;
         savedPriceSamples = false;
         saleLotTimes.Clear();
@@ -832,7 +867,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V72 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V73 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -904,6 +939,7 @@ internal sealed class TapWindow : Form
             "Thời gian còn lại · " + Seconds(other)
         };
         if (saleTapSession?.UsesInputService == true) summary.Add("ADB dùng dịch vụ chạm trực tiếp của Android.");
+        if (usbCaptureMode == UsbCaptureMode.Gzip) summary.Add("Ảnh ADB USB dùng gzip để giảm dung lượng truyền.");
         summary.AddRange(details);
         saleDetails.SetToolTip(status, string.Join(Environment.NewLine, summary));
     }
@@ -976,6 +1012,7 @@ internal sealed class TapWindow : Form
     private async Task SellWheat(int? lotLimit, CancellationToken token, ShopSnapshot verifiedShop = null, bool advanceAfterTap = false)
     {
         var serial = Device;
+        if (advanceAfterTap && saleRawCaptureDevice == serial) usbCaptureMode = UsbCaptureMode.MeasureRaw;
         var collected = 0;
         var completed = 0;
         var listed = new ShopListingHistory();
@@ -1482,7 +1519,10 @@ internal sealed class TapWindow : Form
                 captured = null;
                 if (frame.Size != expectedSize)
                     throw new InvalidOperationException("Màn hình điện thoại đã đổi kích thước trong lúc bán.");
-                var screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
+                var hasLayout = fastSelection && lastSalePanel.Size == frame.Size && lastSalePanel.Panel != null;
+                var screen = hasLayout ? await InspectSalePanel(frame, token, selectedRegionOnly: true) : default;
+                if (screen.Panel?.CanContinueAfterSelectingWheat != true)
+                    screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
                 saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
                     " · " + DescribeSalePanel(screen.Panel), clock);
                 if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;

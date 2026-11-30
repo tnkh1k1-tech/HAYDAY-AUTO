@@ -30,6 +30,9 @@ internal static class Adb
     public static Task<byte[]> CaptureRaw(string device, CancellationToken token) =>
         Run(Target(device) + " exec-out screencap", token);
 
+    public static Task<byte[]> CaptureCompressedRaw(string device, CancellationToken token) =>
+        Run(Target(device) + " exec-out \"screencap | gzip -1 -c\"", token);
+
     public static async Task<bool> IsUsbDevice(string device, CancellationToken token)
     {
         if (string.IsNullOrEmpty(device)) return false;
