@@ -137,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v78";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v79";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -873,7 +873,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V78 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V79 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1958,6 +1958,11 @@ internal sealed class TapWindow : Form
         bool wideSearch = false) =>
         Task.Run(() => FarmViewAlignment.FindOffset(before, after, areas, token, wideSearch), token);
 
+    private static Task<Point?> FindFarmAnchorOffset(FarmFrame anchor, FarmFrame frame, Rectangle[] fields,
+        CancellationToken token) => Task.Run(() =>
+            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true) ??
+            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true, tractorsOnly: true), token);
+
     private async Task<(FarmFrame Frame, Point? Offset)> WaitForFarmToSettle(string serial, Size phone, FarmFrame current,
         Point cameraOffset, Rectangle[] harvested, CancellationToken token, bool waitBeforePlanting = true)
     {
@@ -1985,11 +1990,7 @@ internal sealed class TapWindow : Form
     private async Task<(FarmFrame Frame, Point? Offset)> RestoreFarmView(string serial, Size phone, FarmFrame anchor,
         FarmFrame current, Rectangle[] fields, Point? trackedOffset, CancellationToken token)
     {
-        Task<Point?> Locate(FarmFrame frame) => Task.Run(() =>
-            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true) ??
-            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true, tractorsOnly: true), token);
-
-        var offset = await Locate(current) ?? trackedOffset;
+        var offset = await FindFarmAnchorOffset(anchor, current, fields, token) ?? trackedOffset;
         for (var attempt = 0; attempt < 3 && offset.HasValue && !FarmViewAlignment.IsAtAnchor(offset); attempt++)
         {
             if (!FarmViewAlignment.TryGetRestoreSwipe(current, offset.Value, out var start, out var end))
@@ -2007,7 +2008,7 @@ internal sealed class TapWindow : Form
             var (settled, tracked) = await WaitForFarmToSettle(serial, phone, current, offset.Value, fields, token,
                 waitBeforePlanting: false);
             current = settled;
-            offset = await Locate(current) ?? tracked;
+            offset = await FindFarmAnchorOffset(anchor, current, fields, token) ?? tracked;
             if (offset == previous) break;
         }
         saleLog?.Write(FarmViewAlignment.IsAtAnchor(offset) ? "Camera ruộng đã về mốc ban đầu" :
@@ -2084,6 +2085,7 @@ internal sealed class TapWindow : Form
         for (var pass = 0; pass < 4; pass++)
         {
             var (seedPoint, selectedPlot, pickerOffset) = await FindWheatSeed(serial, phone, plan, seed, empty, token);
+            var sweep = plan.Sweep;
             if (!pickerOffset.IsEmpty)
             {
                 var visible = FarmViewAlignment.VisibleInReference(empty.Bounds, pickerOffset);
@@ -2092,15 +2094,14 @@ internal sealed class TapWindow : Form
                     saleLog?.Write("Mở bảng gieo làm ô đất ra ngoài khung · lệch " + pickerOffset.X + ", " + pickerOffset.Y);
                     throw new InvalidOperationException("Camera đã kéo ô đất ra khỏi khung khi mở bảng gieo. Đưa ruộng vào khung rồi chạy lại.");
                 }
-                empty = FarmViewAlignment.MoveFrame(empty, pickerOffset);
-                verification = FarmPlantingVision.MovePlan(verification, empty.Size, pickerOffset);
-                plan = FarmPlantingVision.MovePlan(plan, empty.Size, pickerOffset);
+                sweep = FarmPlantingVision.MovePlan(plan, empty.Size, pickerOffset).Sweep;
                 saleLog?.Write("Căn lại đường gieo theo mốc ruộng · lệch " + pickerOffset.X + ", " + pickerOffset.Y);
             }
 
-            if (!FarmPlantingVision.IsPlantingTarget(empty, selectedPlot))
+            var firstInReference = new Point(selectedPlot.X - pickerOffset.X, selectedPlot.Y - pickerOffset.Y);
+            if (!FarmPlantingVision.IsPlantingTarget(empty, firstInReference))
                 throw new InvalidOperationException("Bot chưa xác nhận được vị trí ô đất vừa chọn để bắt đầu gieo.");
-            var path = FarmPlantingVision.BuildPlantingPath(seedPoint, selectedPlot, plan.Sweep);
+            var path = FarmPlantingVision.BuildPlantingPath(seedPoint, selectedPlot, sweep);
             var drag = new RecordedStep(path.Select(point => ScanPointToPhone(point, phone, empty.Size)).ToArray(),
                 (path.Length - 1) * 16);
             status.Text = pass == 0 ? "Bot đang gieo lại lúa mì…" : "Bot đang gieo bù các ô đất còn trống…";
@@ -2115,21 +2116,34 @@ internal sealed class TapWindow : Form
             var firstPlotVerified = false;
             var plannedCleanup = false;
             var hiddenSoil = false;
+            var triedRestore = false;
             for (var attempt = 0; attempt < 5; attempt++)
             {
                 await Task.Delay(250, token);
                 var (planted, _) = await ReadFarm(serial, token, phone);
-                var shift = await FindFarmOffset(empty, planted, verification.Areas, token);
-                if (!shift.HasValue) continue;
+                var shift = await FindFarmAnchorOffset(empty, planted, verification.Areas, token);
+                if (!shift.HasValue)
+                {
+                    saleLog?.Write("Chưa đối chiếu được mốc ruộng sau gieo · ảnh " + (attempt + 1));
+                    continue;
+                }
                 var visible = FarmViewAlignment.VisibleInReference(planted.Bounds, shift.Value);
                 hiddenSoil = await Task.Run(() => FarmPlantingVision.HasHiddenSoil(empty.Size, verification, visible, token), token);
+                if (hiddenSoil && !triedRestore)
+                {
+                    triedRestore = true;
+                    (planted, shift) = await RestoreFarmView(serial, phone, empty, planted, verification.Areas, shift, token);
+                    if (!shift.HasValue) continue;
+                    visible = FarmViewAlignment.VisibleInReference(planted.Bounds, shift.Value);
+                    hiddenSoil = await Task.Run(() => FarmPlantingVision.HasHiddenSoil(empty.Size, verification, visible, token), token);
+                }
                 if (hiddenSoil)
                 {
                     saleLog?.Write("Chưa kiểm tra đủ ruộng sau gieo · ảnh " + (attempt + 1) + " · lệch " + shift.Value.X + ", " + shift.Value.Y);
                     continue;
                 }
                 var aligned = FarmViewAlignment.MoveFrame(planted, new Point(-shift.Value.X, -shift.Value.Y));
-                firstPlotVerified |= FarmPlantingVision.IsSprouted(empty, aligned, selectedPlot);
+                firstPlotVerified |= FarmPlantingVision.IsSprouted(empty, aligned, firstInReference);
                 if (!firstPlotVerified && attempt < 4) continue;
                 var remaining = await Task.Run(() => FarmPlantingVision.PlanRemaining(aligned, verification, token), token);
                 if (remaining == null)
