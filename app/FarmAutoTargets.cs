@@ -8,12 +8,22 @@ internal static class FarmAutoTargets
 {
     private enum Tone { Red, Blue, Silver, Gold, Wood, NotSilver, NotGold }
 
-    private static readonly (int X, int Y, Tone Tone)[] Shop = {
+    private static readonly (int X, int Y, Tone Tone)[] ShopAwning = {
         (-27, -7, Tone.Red), (-17, -5, Tone.Red), (-13, 5, Tone.Red), (-5, 3, Tone.Red),
         (3, -13, Tone.Red), (3, 5, Tone.Red), (11, 9, Tone.Red), (19, 7, Tone.Red), (25, 3, Tone.Red),
         (-19, -13, Tone.Blue), (-5, -9, Tone.Blue), (1, -7, Tone.Blue), (9, -9, Tone.Blue),
         (11, 1, Tone.Blue), (15, 3, Tone.Blue), (19, -1, Tone.Blue),
         (-11, -11, Tone.Silver), (-9, -9, Tone.Silver), (9, -5, Tone.Silver), (11, -3, Tone.Silver)
+    };
+
+    // The crop timer can cover the balloons while leaving the blue chest and its badge visible.
+    private static readonly (int X, int Y, Tone Tone)[] ShopChest = {
+        (-10, -9, Tone.Blue), (-6, -7, Tone.Blue), (-9, -4, Tone.Blue), (-8, -1, Tone.Blue), (-7, 3, Tone.Blue),
+        (10, 2, Tone.Blue), (14, 0, Tone.Blue), (18, -2, Tone.Blue), (18, 4, Tone.Blue), (12, 5, Tone.Blue),
+        (-4, -10, Tone.Wood), (3, -14, Tone.Wood), (10, -12, Tone.Wood), (13, -9, Tone.Wood),
+        (15, -7, Tone.Wood), (14, -4, Tone.Wood), (16, -2, Tone.Wood),
+        (-2, -3, Tone.Red), (-1, -3, Tone.Red), (2, -1, Tone.Red), (0, 3, Tone.Red), (1, 3, Tone.Red),
+        (0, 2, Tone.Silver), (0, -1, Tone.Silver)
     };
 
     private static readonly (int X, int Y, Tone Tone)[] Sickle = {
@@ -35,12 +45,26 @@ internal static class FarmAutoTargets
 
     private static readonly double[] Scales = { 1, .9, 1.1, .8, 1.2, .7, 1.3, 1.4 };
 
-    public static Point? FindShop(FarmFrame frame, CancellationToken token)
+    public static Point? FindShop(FarmFrame frame, CancellationToken token, Point? hint = null, Point? lastTap = null)
     {
-        // This booth has blue and silver balloons across a red awning.
-        var search = Rectangle.FromLTRB(frame.Size.Width / 10, frame.Size.Height * 57 / 100,
-            frame.Size.Width * 9 / 10, frame.Size.Height - 7);
-        return Find(frame, search, Shop, 17, token);
+        Point? FindIn(Rectangle area)
+        {
+            var awning = Find(frame, area, ShopAwning, 17, token);
+            if (awning.HasValue && (!lastTap.HasValue || Math.Abs(awning.Value.X - lastTap.Value.X) > 8 ||
+                Math.Abs(awning.Value.Y - lastTap.Value.Y) > 8))
+                return awning;
+            return Find(frame, area, ShopChest, 21, token) ?? awning;
+        }
+
+        if (hint.HasValue)
+        {
+            var point = hint.Value;
+            var nearby = Rectangle.FromLTRB(point.X - 55, point.Y - 45, point.X + 56, point.Y + 46);
+            var local = FindIn(Rectangle.Intersect(frame.Bounds, nearby));
+            if (local.HasValue) return local;
+        }
+
+        return FindIn(Rectangle.FromLTRB(0, frame.Size.Height * 46 / 100, frame.Size.Width, frame.Size.Height));
     }
 
     public static Point? FindSickle(FarmFrame before, FarmFrame picker, Rectangle search, CancellationToken token)
