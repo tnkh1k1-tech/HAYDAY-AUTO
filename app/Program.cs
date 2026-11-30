@@ -128,7 +128,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v64";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v65";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -821,7 +821,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V64 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V65 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1821,7 +1821,7 @@ internal sealed class TapWindow : Form
             throw new InvalidOperationException("Bot chưa nhận diện được vùng đất trống để gieo lại.");
 
         if (useBareField) saleLog?.Write("Dò lại vùng đất trống trên ảnh hiện tại trước khi mở bảng gieo");
-        var (seedPoint, pickerOffset) = await FindWheatSeed(serial, phone, plan, seed, empty, token);
+        var (seedPoint, selectedPlot, pickerOffset) = await FindWheatSeed(serial, phone, plan, seed, empty, token);
         if (!pickerOffset.IsEmpty)
         {
             var moved = FarmViewAlignment.MoveFrame(empty, pickerOffset);
@@ -1833,17 +1833,21 @@ internal sealed class TapWindow : Form
             saleLog?.Write("Căn lại đường gieo theo mốc ruộng · lệch " + pickerOffset.X + ", " + pickerOffset.Y);
         }
 
-        var path = FarmVision.InterpolateSweep(seedPoint, plan.Sweep);
+        if (!FarmPlantingVision.IsPlantingTarget(empty, selectedPlot))
+            throw new InvalidOperationException("Bot chưa xác nhận được vị trí ô đất vừa chọn để bắt đầu gieo.");
+        var path = FarmPlantingVision.BuildPlantingPath(seedPoint, selectedPlot, plan.Sweep);
         var drag = new RecordedStep(path.Select(point => ScanPointToPhone(point, phone, empty.Size)).ToArray(),
             (path.Length - 1) * 16);
         status.Text = "Bot đang gieo lại lúa mì trên vùng đất trống…";
-        saleLog?.Write("Gieo lại lúa mì · " + path.Length + " điểm kéo");
+        var first = ScanPointToPhone(selectedPlot, phone, empty.Size);
+        saleLog?.Write("Gieo lại lúa mì · ô đầu " + first.X + ", " + first.Y + " · " + path.Length + " điểm kéo");
         using (var visible = source.TryCapture(out var reason))
         {
             if (visible == null) throw new InvalidOperationException("Giữ cửa sổ scrcpy hiển thị rõ trong lúc gieo · " + reason);
         }
         await MouseDragReplay.Play(source.Window, phone, drag, token);
 
+        var firstPlotVerified = false;
         for (var attempt = 0; attempt < 5; attempt++)
         {
             await Task.Delay(250, token);
@@ -1851,14 +1855,18 @@ internal sealed class TapWindow : Form
             var plantedOffset = await Task.Run(() => FarmViewAlignment.FindOffset(empty, planted, plan.Areas, token), token);
             if (!plantedOffset.HasValue) continue;
             var aligned = FarmViewAlignment.MoveFrame(planted, new Point(-plantedOffset.Value.X, -plantedOffset.Value.Y));
+            firstPlotVerified |= FarmPlantingVision.IsSprouted(empty, aligned, selectedPlot);
+            if (!firstPlotVerified) continue;
             if (!FarmPlantingVision.WasPlanted(empty, aligned, plan)) continue;
             saleLog?.Write("Đã xác nhận ruộng lên mạ sau khi gieo");
             return planted;
         }
+        if (!firstPlotVerified)
+            throw new InvalidOperationException("Bot chưa xác nhận được mạ tại ô vừa chọn để bắt đầu gieo.");
         throw new InvalidOperationException("Đã kéo gieo lúa. Bot chưa xác nhận được mạ trên vùng vừa cào nên chưa mở quầy.");
     }
 
-    private async Task<(Point Seed, Point Offset)> FindWheatSeed(string serial, Size phone, FarmPlantingPlan plan,
+    private async Task<(Point Seed, Point SelectedPlot, Point Offset)> FindWheatSeed(string serial, Size phone, FarmPlantingPlan plan,
         FarmFrame seed, FarmFrame empty, CancellationToken token)
     {
         var frame = empty;
@@ -1906,7 +1914,14 @@ internal sealed class TapWindow : Form
                 {
                     var point = await Task.Run(() => FarmAutoTargets.FindWheatSeed(frame, panel.Previous, panel.Spacing, panel.SeedArea, token) ??
                         (seed == null ? (Point?)null : FarmVision.FindTemplate(frame, seed, panel.SeedArea, token)), token);
-                    if (point.HasValue) return (point.Value, offset.Value);
+                    if (point.HasValue)
+                    {
+                        var plot = FarmViewAlignment.Move(selected, offset.Value);
+                        var outlined = await Task.Run(() => FarmPlantingVision.FindSelectedPlot(frame, plot), token);
+                        if (outlined.HasValue && FarmPlantingVision.IsPlantingTarget(empty,
+                            new Point(outlined.Value.X - offset.Value.X, outlined.Value.Y - offset.Value.Y))) plot = outlined.Value;
+                        return (point.Value, plot, offset.Value);
+                    }
                 }
                 if (pageChanges == 7) break;
                 var previous = ScanPointToPhone(panel.Previous, phone, frame.Size);

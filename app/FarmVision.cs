@@ -34,6 +34,7 @@ internal sealed class FarmHarvestPlan
 internal static class FarmVision
 {
     public const int Width = 512;
+    private const int SweepStep = 8;
 
     public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token)
     {
@@ -157,7 +158,7 @@ internal static class FarmVision
             var from = path.Last();
             var dx = corner.X - from.X;
             var dy = corner.Y - from.Y;
-            var segments = (int)Math.Ceiling(Math.Sqrt(dx * dx + dy * dy) / 6);
+            var segments = (int)Math.Ceiling(Math.Sqrt(dx * dx + dy * dy) / SweepStep);
             for (var i = 1; i <= segments; i++)
                 path.Add(new Point(from.X + (int)Math.Round((double)i * dx / segments),
                     from.Y + (int)Math.Round((double)i * dy / segments)));

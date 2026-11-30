@@ -188,27 +188,78 @@ internal static class FarmPlantingVision
         return soil >= 14;
     }
 
+    public static Point[] BuildPlantingPath(Point seed, Point selectedPlot, Point[] sweep)
+    {
+        // The first motion drops the seed on the plot that opened the picker. Repeat the point to hold it for one extra interval.
+        return new[] { seed, selectedPlot }.Concat(FarmVision.InterpolateSweep(selectedPlot, sweep)).ToArray();
+    }
+
+    public static Point? FindSelectedPlot(FarmFrame frame, Point expected)
+    {
+        var search = Rectangle.Intersect(new Rectangle(expected.X - 14, expected.Y - 9, 29, 19),
+            Rectangle.Inflate(frame.Bounds, -24, -15));
+        var bestScore = 0;
+        var bestDistance = int.MaxValue;
+        Point? best = null;
+        for (var y = search.Top; y < search.Bottom; y++)
+        for (var x = search.Left; x < search.Right; x++)
+        for (var halfWidth = 12; halfWidth <= 23; halfWidth++)
+        {
+            var halfHeight = (int)Math.Round(halfWidth * .56);
+            var edges = 0;
+            var score = 0;
+            for (var sx = -1; sx <= 1; sx += 2)
+            for (var sy = -1; sy <= 1; sy += 2)
+            {
+                var hits = 0;
+                for (var step = 1; step <= 3; step++)
+                {
+                    var px = x + sx * (int)Math.Round(halfWidth * step / 4.0);
+                    var py = y + sy * (int)Math.Round(halfHeight * (4 - step) / 4.0);
+                    if (HasCreamNear(frame, px, py)) hits++;
+                }
+                score += hits;
+                if (hits >= 2) edges++;
+            }
+            var distance = Math.Abs(x - expected.X) + Math.Abs(y - expected.Y);
+            if (edges != 4 || score < 10 || score < bestScore || (score == bestScore && distance >= bestDistance)) continue;
+            bestScore = score;
+            bestDistance = distance;
+            best = new Point(x, y);
+        }
+        return best;
+    }
+
+    private static bool HasCreamNear(FarmFrame frame, int x, int y)
+    {
+        for (var dy = -1; dy <= 1; dy++)
+        for (var dx = -1; dx <= 1; dx++)
+            if (IsCream(frame, x + dx, y + dy)) return true;
+        return false;
+    }
+
+    public static bool IsSprouted(FarmFrame empty, FarmFrame current, Point point)
+    {
+        if (empty.Size != current.Size || !Rectangle.Inflate(empty.Bounds, -2, -2).Contains(point)) return false;
+        var soil = 0;
+        var sprouts = 0;
+        for (var dy = -2; dy <= 2; dy++)
+        for (var dx = -2; dx <= 2; dx++)
+        {
+            var i = ((point.Y + dy) * empty.Size.Width + point.X + dx) * 3;
+            if (!IsSoil(empty.Pixels, i)) continue;
+            soil++;
+            var r = current.Pixels[i];
+            var g = current.Pixels[i + 1];
+            var b = current.Pixels[i + 2];
+            if (g >= 65 && g >= r * .91 && g - b >= 24 && !FarmVision.IsGold(current.Pixels, i)) sprouts++;
+        }
+        return soil >= 4 && sprouts >= Math.Max(2, (soil + 3) / 4);
+    }
+
     public static bool WasPlanted(FarmFrame empty, FarmFrame current, FarmPlantingPlan plan)
     {
-        if (empty.Size != current.Size) return false;
-        var changed = 0;
-        foreach (var point in plan.Samples)
-        {
-            var soil = 0;
-            var sprouts = 0;
-            for (var dy = -2; dy <= 2; dy++)
-            for (var dx = -2; dx <= 2; dx++)
-            {
-                var i = ((point.Y + dy) * empty.Size.Width + point.X + dx) * 3;
-                if (!IsSoil(empty.Pixels, i)) continue;
-                soil++;
-                var r = current.Pixels[i];
-                var g = current.Pixels[i + 1];
-                var b = current.Pixels[i + 2];
-                if (g >= 65 && g >= r * .91 && g - b >= 24 && !FarmVision.IsGold(current.Pixels, i)) sprouts++;
-            }
-            if (soil >= 4 && sprouts >= Math.Max(2, (soil + 3) / 4)) changed++;
-        }
+        var changed = plan.Samples.Count(point => IsSprouted(empty, current, point));
         return changed * 100 >= plan.Samples.Length * 65;
     }
 
