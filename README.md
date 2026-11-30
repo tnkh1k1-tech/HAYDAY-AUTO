@@ -12,7 +12,7 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ### Mở Hay Day qua USB với hình rõ hơn
 
-Đóng cửa sổ scrcpy đang mở, rồi chạy `.\Mo-HayDay-USB-Ro.cmd` từ thư mục repo. Lệnh dùng H.264 ở 20 Mbps, tối đa 60 FPS và độ phân giải gốc nếu bộ mã hóa hỗ trợ. Cấu hình này giúp giảm mờ do nén khi đóng quầy hoặc di chuyển camera. Lệnh cũng tắt âm thanh và màn hình điện thoại.
+Đóng cửa sổ scrcpy đang mở, rồi chạy `.\Mo-HayDay-USB-Ro.cmd` từ thư mục repo. Kéo thanh tiêu đề để di chuyển cửa sổ. Lệnh dùng H.264 ở 20 Mbps, tối đa 60 FPS và độ phân giải gốc nếu bộ mã hóa hỗ trợ. Cấu hình này giúp giảm mờ do nén khi đóng quầy hoặc di chuyển camera. Lệnh cũng tắt âm thanh và màn hình điện thoại.
 
 ## Lưu và dùng lại bản ghi
 
