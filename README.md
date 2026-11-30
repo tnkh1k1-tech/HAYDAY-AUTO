@@ -10,6 +10,10 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 
 Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
+### Mở Hay Day qua USB với hình rõ hơn
+
+Đóng cửa sổ scrcpy đang mở, rồi chạy `.\Mo-HayDay-USB-Ro.cmd` từ thư mục repo. Lệnh dùng H.264 ở 20 Mbps, tối đa 60 FPS và độ phân giải gốc nếu bộ mã hóa hỗ trợ. Cấu hình này giúp giảm mờ do nén khi đóng quầy hoặc di chuyển camera. Lệnh cũng tắt âm thanh và màn hình điện thoại.
+
 ## Lưu và dùng lại bản ghi
 
 - Tool tự lưu bản đang làm. Khi mở lại, danh sách bước và thời gian chờ được nạp lại.
