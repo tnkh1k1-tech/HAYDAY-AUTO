@@ -104,7 +104,8 @@ internal static partial class WheatSaleDetector
 
     private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout)
     {
-        var selected = frame.Match(layout, WheatTitle, 0, 0, out _, minimumScore: .88) >= .88;
+        var samples = layout.WithCachedCoordinates();
+        var selected = frame.Match(samples, WheatTitle, 0, 0, out _, minimumScore: .88) >= .88;
         return new WheatSalePanel {
             Layout = layout,
             Publish = layout.At(581, 449),
@@ -112,14 +113,14 @@ internal static partial class WheatSaleDetector
             PriceMinus = layout.At(506, 212),
             LowerPrice = layout.At(547, 257),
             WheatSelected = selected,
-            QuantityTen = selected && frame.Match(layout, QuantityTen, 0, 0, out _,
+            QuantityTen = selected && frame.Match(samples, QuantityTen, 0, 0, out _,
                 new Rectangle(527, 124, 7, 22), new Rectangle(583, 123, 6, 19), minimumScore: .92) >= .92,
-            PriceOne = selected && frame.IsPriceOne(layout),
-            CanIncreaseQuantity = frame.IsGoldButton(layout, 661, 137),
-            CanDecreasePrice = frame.IsGoldButton(layout, 506, 212),
-            CanLowerPrice = frame.IsGoldButton(layout, 547, 257),
-            PublishEnabled = frame.IsGoldButton(layout, 581, 450),
-            WheatItem = selected ? (Point?)null : FindWheatItem(frame, layout)
+            PriceOne = selected && frame.IsPriceOne(samples),
+            CanIncreaseQuantity = frame.IsGoldButton(samples, 661, 137),
+            CanDecreasePrice = frame.IsGoldButton(samples, 506, 212),
+            CanLowerPrice = frame.IsGoldButton(samples, 547, 257),
+            PublishEnabled = frame.IsGoldButton(samples, 581, 450),
+            WheatItem = selected ? (Point?)null : FindWheatItem(frame, samples)
         };
     }
 
@@ -210,17 +211,37 @@ internal static partial class WheatSaleDetector
     internal readonly struct Transform
     {
         private readonly double x, y;
-        public Transform(double x, double y, double scale)
+        private readonly int[] sampleX, sampleY;
+
+        public Transform(double x, double y, double scale) : this(x, y, scale, null, null) { }
+
+        private Transform(double x, double y, double scale, int[] sampleX, int[] sampleY)
         {
             this.x = x;
             this.y = y;
             Scale = scale;
+            this.sampleX = sampleX;
+            this.sampleY = sampleY;
         }
 
         public double Scale { get; }
+
+        public Transform WithCachedCoordinates()
+        {
+            // The signatures reuse this grid throughout the panel. Use the same rounding as the uncached map.
+            var columns = new int[724];
+            var rows = new int[480];
+            for (var i = 0; i < columns.Length; i++) columns[i] = MapX(i);
+            for (var i = 0; i < rows.Length; i++) rows[i] = MapY(i);
+            return new Transform(x, y, Scale, columns, rows);
+        }
+
         public Point At(int referenceX, int referenceY) =>
-            new Point((int)Math.Round(x + (referenceX - CloseX) * Scale),
-                (int)Math.Round(y + (referenceY - CloseY) * Scale));
+            new Point(sampleX != null && (uint)referenceX < (uint)sampleX.Length ? sampleX[referenceX] : MapX(referenceX),
+                sampleY != null && (uint)referenceY < (uint)sampleY.Length ? sampleY[referenceY] : MapY(referenceY));
+
+        private int MapX(int referenceX) => (int)Math.Round(x + (referenceX - CloseX) * Scale);
+        private int MapY(int referenceY) => (int)Math.Round(y + (referenceY - CloseY) * Scale);
     }
 
     private sealed class SaleFrame

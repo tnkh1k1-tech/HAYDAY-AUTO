@@ -28,6 +28,7 @@ internal static class Program
 internal sealed class TapWindow : Form
 {
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
+    private static readonly int[] FastUsbSaleFrameTimes = { 0, 25, 55, 95 };
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
     private static readonly int[] ShopSettleFrameTimes = { 80, 150, 280, 450 };
     private static readonly int[] FarmShopOpenFrameTimes = { 80, 170, 320 };
@@ -129,7 +130,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v70";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v71";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -828,7 +829,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V70 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V71 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1239,13 +1240,15 @@ internal sealed class TapWindow : Form
                 var clock = Stopwatch.StartNew();
                 await session.Tap(point.X, point.Y, token, twice: true);
                 saleLog?.Write("ADB gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
-                return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true);
+                return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true,
+                    preferFastUsb: expectNewPanel);
             }
             await TapSalePoint(serial, point, token);
         }
 
         var opened = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
-        return await WaitForSalePanel(serial, size, token, opened, requireNewPanel: expectNewPanel);
+        return await WaitForSalePanel(serial, size, token, opened, requireNewPanel: expectNewPanel,
+            preferFastUsb: expectNewPanel);
     }
 
     private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, ShopSnapshot before, byte[] captured,
@@ -1270,7 +1273,7 @@ internal sealed class TapWindow : Form
             saleLog?.Write("Chọn Lúa mì");
             var selected = await TapAndCaptureScanPoint(serial, screen.Panel.WheatItem.Value, screen.Size,
                 WheatSaleDetector.ScanWidth, token);
-            screen = await WaitForSalePanel(serial, screen.Size, token, selected, requireWheat: true);
+            screen = await WaitForSalePanel(serial, screen.Size, token, selected, requireWheat: true, preferFastUsb: !captureAfter);
         }
         else if (!screen.Panel.HasReadableQuantity)
         {
@@ -1293,7 +1296,7 @@ internal sealed class TapWindow : Form
         {
             status.Text = prefix + "Đang chờ nút Đưa ra bán…";
             saleLog?.Write("Đọc lại trạng thái bảng giá · " + DescribeSalePanel(screen.Panel));
-            screen = await WaitForSalePanel(serial, screen.Size, token, requirePublishReady: true);
+            screen = await WaitForSalePanel(serial, screen.Size, token, requirePublishReady: true, preferFastUsb: !captureAfter);
         }
 
         status.Text = prefix + "Đang kiểm tra giá 1 xu…";
@@ -1390,12 +1393,13 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
         bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false,
-        bool allowMissingPanel = false)
+        bool allowMissingPanel = false, bool preferFastUsb = false)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
         var savedScrcpySample = false;
         var quickPriceCheck = afterPriceChange && scrcpyPriceMisses >= 2;
+        var fastUsb = preferFastUsb && saleRawCaptureDevice == serial;
         saleLog?.Write(afterPriceChange
             ? "Chờ xác nhận giá 1 xu" + (quickPriceCheck ? " · ưu tiên ADB sau 4 ảnh scrcpy" : "")
             : requirePublishReady ? "Chờ bảng giá sẵn sàng đăng 10 lúa" :
@@ -1425,10 +1429,11 @@ internal sealed class TapWindow : Form
                     (panel.CanPublish || panel.CanLowerPrice || panel.CanDecreasePrice));
             }
             var fastPanel = await TryReadSaleScreen(expectedSize,
-                async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2, cache: cache)).Panel,
+                async frame => (await InspectSalePanel(frame, token, expectedSize,
+                    knownLayoutOnly: fastUsb || ++probes <= 2, cache: cache)).Panel,
                 Confirm, token,
                 maxAttempts: quickPriceCheck ? 4 : allowMissingPanel ? 6 : int.MaxValue,
-                frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
+                frameTimes: fastUsb ? FastUsbSaleFrameTimes : afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
                 onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
                 step: step);
