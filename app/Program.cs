@@ -137,7 +137,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v77";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v78";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -873,7 +873,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V77 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V78 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1943,13 +1943,15 @@ internal sealed class TapWindow : Form
             return;
         }
 
-        var hint = await Task.Run(() => FarmAutoTargets.FindShop(current, token), token);
-        current = await ReplantWheat(serial, source, start.Frame, current, cameraOffset, harvested.ToArray(), seed, token);
+        var fieldsInStart = harvested.ToArray();
+        current = await ReplantWheat(serial, source, start.Frame, current, cameraOffset, fieldsInStart, seed, token);
+        var restored = await RestoreFarmView(serial, start.PhoneSize, start.Frame, current, fieldsInStart, null, token);
+        var farmMessage = FarmViewAlignment.IsAtAnchor(restored.Offset) ? "" : " Camera chưa về đúng mốc ban đầu.";
+        var hint = await Task.Run(() => FarmAutoTargets.FindShop(restored.Frame, token), token);
         status.Text = "Đã gieo lại lúa. Bot đang tìm quầy…";
-        var view = await OpenFarmShop(serial, start.PhoneSize, current, shop, hint, token);
-        if (view == null) return;
-        await SellWheat(lotLimit, token, view);
-        if (!closing) status.Text = "Đã gieo lại lúa. " + status.Text;
+        var view = await OpenFarmShop(serial, start.PhoneSize, restored.Frame, shop, hint, token);
+        if (view != null) await SellWheat(lotLimit, token, view);
+        if (!closing) status.Text = (view != null ? "Đã gieo lại lúa. " : "") + status.Text + farmMessage;
     }
 
     private static Task<Point?> FindFarmOffset(FarmFrame before, FarmFrame after, Rectangle[] areas, CancellationToken token,
@@ -1957,7 +1959,7 @@ internal sealed class TapWindow : Form
         Task.Run(() => FarmViewAlignment.FindOffset(before, after, areas, token, wideSearch), token);
 
     private async Task<(FarmFrame Frame, Point? Offset)> WaitForFarmToSettle(string serial, Size phone, FarmFrame current,
-        Point cameraOffset, Rectangle[] harvested, CancellationToken token)
+        Point cameraOffset, Rectangle[] harvested, CancellationToken token, bool waitBeforePlanting = true)
     {
         Point? offset = cameraOffset;
         var still = 0;
@@ -1975,7 +1977,42 @@ internal sealed class TapWindow : Form
             if (still == 2) return (fresh, offset);
             current = fresh;
         }
-        throw new InvalidOperationException("Camera ruộng vẫn đang dịch sau khi cào. Bot chưa chọn ô để gieo.");
+        if (waitBeforePlanting)
+            throw new InvalidOperationException("Camera ruộng vẫn đang dịch sau khi cào. Bot chưa chọn ô để gieo.");
+        return (current, null);
+    }
+
+    private async Task<(FarmFrame Frame, Point? Offset)> RestoreFarmView(string serial, Size phone, FarmFrame anchor,
+        FarmFrame current, Rectangle[] fields, Point? trackedOffset, CancellationToken token)
+    {
+        Task<Point?> Locate(FarmFrame frame) => Task.Run(() =>
+            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true) ??
+            FarmViewAlignment.FindOffset(anchor, frame, fields, token, wideSearch: true, tractorsOnly: true), token);
+
+        var offset = await Locate(current) ?? trackedOffset;
+        for (var attempt = 0; attempt < 3 && offset.HasValue && !FarmViewAlignment.IsAtAnchor(offset); attempt++)
+        {
+            if (!FarmViewAlignment.TryGetRestoreSwipe(current, offset.Value, out var start, out var end))
+            {
+                saleLog?.Write("Không tìm được vùng trống để kéo camera");
+                break;
+            }
+
+            status.Text = "Bot đang đưa camera về khung ruộng ban đầu…";
+            var from = ScanPointToPhone(start, phone, current.Size);
+            var to = ScanPointToPhone(end, phone, current.Size);
+            saleLog?.Write("Căn camera · lượt " + (attempt + 1) + " · lệch " + offset.Value.X + ", " + offset.Value.Y);
+            await Adb.Swipe(serial, from.X, from.Y, to.X, to.Y, 260, token);
+            var previous = offset;
+            var (settled, tracked) = await WaitForFarmToSettle(serial, phone, current, offset.Value, fields, token,
+                waitBeforePlanting: false);
+            current = settled;
+            offset = await Locate(current) ?? tracked;
+            if (offset == previous) break;
+        }
+        saleLog?.Write(FarmViewAlignment.IsAtAnchor(offset) ? "Camera ruộng đã về mốc ban đầu" :
+            "Chưa xác nhận được camera ruộng về mốc ban đầu");
+        return (current, offset);
     }
 
     private async Task<ShopSnapshot> OpenFarmShop(string serial, Size phone, FarmFrame current,
@@ -2029,8 +2066,7 @@ internal sealed class TapWindow : Form
         status.Text = "Bot đang chờ camera ruộng đứng yên để gieo lại…";
         var phone = source.PhoneSize;
         var (empty, fieldOffset) = await WaitForFarmToSettle(serial, phone, harvestedFrame, cameraOffset, harvested, token);
-        if (!fieldOffset.HasValue && harvested.Length > 0)
-            fieldOffset = await FindFarmOffset(ripe, empty, harvested, token, wideSearch: true);
+        (empty, fieldOffset) = await RestoreFarmView(serial, phone, ripe, empty, harvested, fieldOffset, token);
         if (fieldOffset.HasValue && !fieldOffset.Value.IsEmpty)
             saleLog?.Write("Đã căn ruộng sau khi cào · lệch " + fieldOffset.Value.X + ", " + fieldOffset.Value.Y);
         var plan = await Task.Run(() =>

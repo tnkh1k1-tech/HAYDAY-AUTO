@@ -6,14 +6,64 @@ using System.Threading;
 
 internal static class FarmViewAlignment
 {
+    public static bool IsAtAnchor(Point? offset) =>
+        offset.HasValue && Math.Abs(offset.Value.X) <= 2 && Math.Abs(offset.Value.Y) <= 2;
+
+    public static bool TryGetRestoreSwipe(FarmFrame frame, Point offset, out Point start, out Point end)
+    {
+        start = end = Point.Empty;
+        if (IsAtAnchor(offset)) return false;
+        var width = frame.Size.Width;
+        var height = frame.Size.Height;
+        var drag = new Point(Math.Max(-72, Math.Min(72, -offset.X)), Math.Max(-56, Math.Min(56, -offset.Y)));
+        var swipeArea = Rectangle.FromLTRB(width * 15 / 100, height * 13 / 100, width * 88 / 100, height * 83 / 100);
+        var startingArea = Rectangle.FromLTRB(swipeArea.Left + 8, swipeArea.Top + 8, width * 47 / 100, height * 78 / 100);
+        Point? grassStart = null;
+        for (var y = startingArea.Top; y < startingArea.Bottom; y += 8)
+        for (var x = startingArea.Left; x < startingArea.Right; x += 8)
+        {
+            var point = new Point(x, y);
+            if (!swipeArea.Contains(Move(point, drag))) continue;
+            if (HasMatchingGround(frame, point, water: true))
+            {
+                start = point;
+                end = Move(start, drag);
+                return true;
+            }
+            if (!grassStart.HasValue && HasMatchingGround(frame, point, water: false))
+                grassStart = point;
+        }
+        if (!grassStart.HasValue) return false;
+        start = grassStart.Value;
+        end = Move(start, drag);
+        return true;
+    }
+
+    private static bool HasMatchingGround(FarmFrame frame, Point center, bool water)
+    {
+        var width = frame.Size.Width;
+        for (var y = center.Y - 8; y <= center.Y + 8; y += 4)
+        for (var x = center.X - 8; x <= center.X + 8; x += 4)
+        {
+            var index = (y * width + x) * 3;
+            var r = frame.Pixels[index];
+            var g = frame.Pixels[index + 1];
+            var b = frame.Pixels[index + 2];
+            if (water ? (g < 55 || g - r < 20 || b - g < 8 || b > 228) :
+                (g < 110 || g - r < 14 || g - b < 53)) return false;
+        }
+        return true;
+    }
+
     public static Point? FindOffset(FarmFrame before, FarmFrame after, Rectangle[] field, CancellationToken token,
-        bool wideSearch = false)
+        bool wideSearch = false, bool tractorsOnly = false)
     {
         if (before.Size != after.Size) return null;
         var width = before.Size.Width;
         var height = before.Size.Height;
         var area = Rectangle.FromLTRB(width * 13 / 100, height * 8 / 100,
-            Math.Min(width - 2, width * 89 / 100), Math.Min(height - 2, height * 88 / 100));
+            Math.Min(width - 2, width * (tractorsOnly ? 70 : 89) / 100),
+            Math.Min(height - 2, height * (tractorsOnly ? 62 : 88) / 100));
         var landmarks = new List<Point>();
         for (var y = area.Top; y < area.Bottom; y += 3)
         for (var x = area.Left; x < area.Right; x += 3)
@@ -24,13 +74,13 @@ internal static class FarmViewAlignment
             var g = before.Pixels[pixel + 1];
             var b = before.Pixels[pixel + 2];
             var tractorRed = r > 120 && r > g * 1.65 && r > b * 1.5;
-            if (!tractorRed && !FarmVision.IsGold(before.Pixels, pixel)) continue;
+            if (!tractorRed && (tractorsOnly || !FarmVision.IsGold(before.Pixels, pixel))) continue;
             if (Difference(before.Pixels, pixel, before.Pixels, pixel + 6) >= 28 ||
                 Difference(before.Pixels, pixel, before.Pixels, pixel + width * 6) >= 28)
                 landmarks.Add(new Point(x, y));
         }
         if (landmarks.Count < 30)
-            return FarmVision.SameView(before, after, field) ? Point.Empty : (Point?)null;
+            return !tractorsOnly && FarmVision.SameView(before, after, field) ? Point.Empty : (Point?)null;
 
         var maxX = wideSearch ? 96 : 64;
         var maxY = wideSearch ? 96 : 36;
