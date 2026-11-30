@@ -129,7 +129,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v68";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v69";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -784,7 +784,7 @@ internal sealed class TapWindow : Form
         return null;
     }
 
-    private async Task TapSalePoint(string serial, Point point, CancellationToken token)
+    private async Task<Adb.TapSession> GetSaleTapSession(string serial, CancellationToken token)
     {
         if (!triedSaleTapSession && (saleScreen != null || saleRawCaptureDevice == serial))
         {
@@ -794,8 +794,14 @@ internal sealed class TapWindow : Form
             saleLog?.Write(saleTapSession == null ? "Dùng lệnh ADB riêng" : saleTapSession.UsesInputService
                 ? "Mở phiên ADB · cmd input" : "Mở phiên ADB · input", setup);
         }
+        return saleTapSession;
+    }
+
+    private async Task TapSalePoint(string serial, Point point, CancellationToken token)
+    {
+        var session = await GetSaleTapSession(serial, token);
         var clock = Stopwatch.StartNew();
-        if (saleTapSession != null) await saleTapSession.Tap(point.X, point.Y, token);
+        if (session != null) await session.Tap(point.X, point.Y, token);
         else await Adb.Tap(serial, point.X, point.Y, token);
         saleLog?.Write("ADB xác nhận gửi cú bấm", clock);
     }
@@ -822,7 +828,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V68 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V69 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -978,7 +984,7 @@ internal sealed class TapWindow : Form
             saleLog?.Write("Kiểm tra đầu lượt · mục tiêu " + (lotLimit?.ToString() ?? "đầy quầy") +
                 " · mỗi lô 10 lúa giá 1 xu");
             var setup = Stopwatch.StartNew();
-            var start = verifiedShop == null ? await ScanSaleStart(serial, token) :
+            var start = verifiedShop == null ? await PrepareSaleStart(serial, token) :
                 (Panel: (WheatSalePanel)null, Size: verifiedShop.PhoneSize, Shop: verifiedShop);
             saleSetupTime = setup.Elapsed;
             saleLog?.Write("Đã kiểm tra đầu lượt · " + (start.Panel == null ? start.Shop.Slots.Length + " ô" : "đang mở màn hình đặt giá"), setup);
@@ -1223,11 +1229,18 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> OpenSaleSlot(string serial, ShopSlot slot, Size size,
         bool expectNewPanel, CancellationToken token)
     {
-        var collect = slot.State == ShopSlotState.Sold;
-        if (collect)
+        if (slot.State == ShopSlotState.Sold)
         {
             var width = ShopSlotDetector.ScanWidth;
             var point = ScanPointToPhone(slot.Center, size, new Size(width, ScanHeight(size, width)));
+            var session = await GetSaleTapSession(serial, token);
+            if (session != null)
+            {
+                var clock = Stopwatch.StartNew();
+                await session.Tap(point.X, point.Y, token, twice: true);
+                saleLog?.Write("ADB gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
+                return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true);
+            }
             await TapSalePoint(serial, point, token);
         }
 
@@ -1354,6 +1367,16 @@ internal sealed class TapWindow : Form
         }
     }
 
+    private async Task<(WheatSalePanel Panel, Size Size, ShopSnapshot Shop)> PrepareSaleStart(string serial,
+        CancellationToken token)
+    {
+        if (saleRawCaptureDevice != serial) return await ScanSaleStart(serial, token);
+        var tapSession = GetSaleTapSession(serial, token);
+        var scan = ScanSaleStart(serial, token);
+        await Task.WhenAll(scan, tapSession);
+        return await scan;
+    }
+
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
         Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false, WheatSalePanelReadCache cache = null)
     {
@@ -1366,7 +1389,8 @@ internal sealed class TapWindow : Form
 
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
-        bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false)
+        bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false,
+        bool allowMissingPanel = false)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
@@ -1403,7 +1427,7 @@ internal sealed class TapWindow : Form
             var fastPanel = await TryReadSaleScreen(expectedSize,
                 async frame => (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: ++probes <= 2, cache: cache)).Panel,
                 Confirm, token,
-                maxAttempts: quickPriceCheck ? 4 : int.MaxValue,
+                maxAttempts: quickPriceCheck ? 4 : allowMissingPanel ? 6 : int.MaxValue,
                 frameTimes: afterAdjustment ? AdjustmentFrameTimes : SaleFrameTimes,
                 describe: DescribeSalePanel,
                 onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
@@ -1419,7 +1443,7 @@ internal sealed class TapWindow : Form
 
         var needsQuantity = requireWheat || afterAdjustment || requirePublishReady;
         var uncertainReads = 0;
-        var checks = requireNewPanel ? 2 : afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
+        var checks = requireNewPanel || allowMissingPanel ? 2 : afterAdjustment ? 4 : WheatSaleBatch.TransitionChecks;
         for (var attempt = 0; attempt < checks; attempt++)
         {
             if (captured == null)
@@ -1471,7 +1495,7 @@ internal sealed class TapWindow : Form
                 }
             }
         }
-        if (requireNewPanel) return default;
+        if (requireNewPanel || allowMissingPanel) return default;
         if (requirePublishReady)
             throw new InvalidOperationException("Sau khi đọc lại, bảng giá vẫn chưa sẵn sàng để đăng 10 lúa. Anh xem ô đang mở trong scrcpy.");
         throw new InvalidOperationException(needsQuantity

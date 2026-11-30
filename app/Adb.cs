@@ -157,10 +157,11 @@ internal static class Adb
             }
         }
 
-        public async Task Tap(int x, int y, CancellationToken token)
+        public async Task Tap(int x, int y, CancellationToken token, bool twice = false)
         {
-            var command = string.Format(CultureInfo.InvariantCulture,
-                "if {0} tap {1} {2} >/dev/null 2>&1; then printf 'ok\\n'; else printf 'failed\\n'; fi", input, x, y);
+            var tap = string.Format(CultureInfo.InvariantCulture, "{0} tap {1} {2} >/dev/null 2>&1", input, x, y);
+            var sequence = twice ? tap + " && " + tap : tap;
+            var command = "if " + sequence + "; then printf 'ok\\n'; else printf 'failed\\n'; fi";
             try
             {
                 if (await Exchange(command, 4000, token).ConfigureAwait(false) == "ok") return;
