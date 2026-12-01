@@ -54,6 +54,25 @@ internal static class WheatSaleBatch
 {
     public const int TransitionChecks = 5;
 
+    public static IReadOnlyList<int> ProbeTimes(int[] times, int attempts, int pace)
+    {
+        var schedule = new List<int>(attempts);
+        for (var i = 0; i < attempts; i++)
+        {
+            if (i > 0)
+            {
+                var start = times[i - 1];
+                var gap = times[i] - start;
+                // Add earlier reads without losing any original checkpoint.
+                var segments = Math.Min(pace, Math.Max(1, gap / 16));
+                for (var segment = 1; segment < segments; segment++)
+                    schedule.Add(start + gap * segment / segments);
+            }
+            schedule.Add(times[i]);
+        }
+        return schedule;
+    }
+
     public static Task WaitBeforeTransitionCheck(int attempt, CancellationToken token, int elapsedMilliseconds = 0)
     {
         var delay = attempt == 0 ? 40 : attempt == 1 ? 85 : 200;

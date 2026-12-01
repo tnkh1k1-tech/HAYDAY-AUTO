@@ -184,7 +184,7 @@ internal static partial class Adb
             }
         }
 
-        public async Task Tap(Point point, Size phoneSize, CancellationToken token, bool twice = false)
+        public async Task Tap(Point point, Size phoneSize, CancellationToken token, bool twice = false, int pace = 1)
         {
             if (direct == null)
             {
@@ -193,7 +193,11 @@ internal static partial class Adb
                 return;
             }
             await direct.Tap(point, phoneSize, token).ConfigureAwait(false);
-            if (twice) await TapAfter(point, phoneSize, 75, token).ConfigureAwait(false);
+            if (twice)
+            {
+                var wait = Math.Max(30, (75 + pace - 1) / pace);
+                await TapAfter(point, phoneSize, wait, token).ConfigureAwait(false);
+            }
         }
 
         public async Task TapPair(Point first, Point second, Size phoneSize, CancellationToken token)

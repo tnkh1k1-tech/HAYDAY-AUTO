@@ -76,6 +76,9 @@ internal sealed class TapWindow : Form
     private readonly NumericUpDown saleRepeats = new NumericUpDown {
         Minimum = 1, Maximum = 20, Value = 10, Width = 52, AccessibleName = "Số lượt bán lúa"
     };
+    private readonly NumericUpDown salePace = new NumericUpDown {
+        Minimum = 1, Maximum = 3, Value = 1, Width = 44, AccessibleName = "Nhịp bán lúa"
+    };
     private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 55, Padding = new Padding(10, 8, 10, 0),
@@ -104,6 +107,7 @@ internal sealed class TapWindow : Form
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
     private bool preferScrcpySaleTouch;
+    private int saleReadPace = 1;
     private string saleRawCaptureDevice;
     private UsbCaptureMode usbCaptureMode;
     private long usbRawMilliseconds;
@@ -141,7 +145,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v85";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v86";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -152,7 +156,9 @@ internal sealed class TapWindow : Form
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(9, 8, 8, 4)
         };
-        connection.Controls.AddRange(new Control[] { devices, detect, toolsToggle, harvestTwoFingers });
+        connection.Controls.AddRange(new Control[] { devices, detect, toolsToggle, harvestTwoFingers,
+            new Label { AutoSize = true, Margin = new Padding(8, 6, 0, 0), Text = "Nhịp bán ×" }, salePace
+        });
 
         var sales = new FlowLayoutPanel {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -865,6 +871,7 @@ internal sealed class TapWindow : Form
         selling = true;
         triedSaleTapSession = false;
         preferScrcpySaleTouch = preferScrcpyTouch;
+        saleReadPace = preferScrcpyTouch ? (int)salePace.Value : 1;
         triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
@@ -883,7 +890,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V85 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V86 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -997,10 +1004,11 @@ internal sealed class TapWindow : Form
         T lastRead = null;
         var clock = Stopwatch.StartNew();
         string reason = null;
-        for (var attempt = 0; attempt < attempts; attempt++)
+        var schedule = WheatSaleBatch.ProbeTimes(times, attempts, saleReadPace);
+        for (var attempt = 0; attempt < schedule.Count; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            var wait = times[attempt] - (int)clock.ElapsedMilliseconds;
+            var wait = schedule[attempt] - (int)clock.ElapsedMilliseconds;
             if (wait > 0) await Task.Delay(wait, token);
             using (var frame = source.TryCapture(out var captureReason))
             {
@@ -1018,7 +1026,7 @@ internal sealed class TapWindow : Form
                     return result;
                 }
                 lastRead = result;
-                if (attempt == attempts - 1 && result != null) onLastMiss?.Invoke(frame, result);
+                if (attempt == schedule.Count - 1 && result != null) onLastMiss?.Invoke(frame, result);
             }
         }
 
@@ -1030,7 +1038,7 @@ internal sealed class TapWindow : Form
                 consecutiveSaleReadMisses[step.Value] = consecutiveMisses < limit
                     ? consecutiveMisses + 1 : ScrcpyMissesBeforeAdb;
             }
-            reason = "hết lượt kiểm tra · " + attempts + " ảnh";
+            reason = "hết lượt kiểm tra · " + schedule.Count + " ảnh";
         }
         saleFrameMisses++;
         if (saleLog != null && describe != null) reason += " · " + describe(lastRead);
@@ -1314,7 +1322,7 @@ internal sealed class TapWindow : Form
             if (session != null)
             {
                 var clock = Stopwatch.StartNew();
-                await session.Tap(point, size, token, twice: true);
+                await session.Tap(point, size, token, twice: true, pace: saleReadPace);
                 saleLog?.Write("Gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
                 return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true,
                     preferFastUsb: expectNewPanel);
@@ -2607,7 +2615,7 @@ internal sealed class TapWindow : Form
             ready && mouseCapture == null;
         harvestTwoFingers.Enabled = harvestAndSell.Enabled;
         scanShop.Enabled = openEmptySlot.Enabled = ready;
-        saleRepeats.Enabled = sellWheat.Enabled = fillShop.Enabled = ready && mouseCapture == null;
+        salePace.Enabled = saleRepeats.Enabled = sellWheat.Enabled = fillShop.Enabled = ready && mouseCapture == null;
         stop.Enabled = !idle;
     }
 }
