@@ -103,6 +103,7 @@ internal sealed class TapWindow : Form
     private AdbSaleCapture saleCapture = new AdbSaleCapture();
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
+    private bool preferScrcpySaleTouch;
     private string saleRawCaptureDevice;
     private UsbCaptureMode usbCaptureMode;
     private long usbRawMilliseconds;
@@ -140,7 +141,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v84";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v85";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -241,7 +242,7 @@ internal sealed class TapWindow : Form
         chooseWheatSeed.Click += async (sender, args) => await Run(token => CaptureBotTemplate("wheat-seed", "hạt lúa mì trong bảng gieo", token));
         chooseFarmShop.Click += async (sender, args) => await Run(token => CaptureBotTemplate("farm-shop", "quầy của anh", token));
         harvestAndSell.Click += async (sender, args) => await Run(token => RunSale("Bot cào · trồng · bán", HarvestAndSell, token,
-            focusScrcpy: false));
+            focusScrcpy: false, preferScrcpyTouch: false));
         clear.Click += (sender, args) => ResetSteps();
         remove.Click += (sender, args) => {
             if (list.SelectedIndex < 0) return;
@@ -826,7 +827,7 @@ internal sealed class TapWindow : Form
             saleLog?.Write(result == null ? "ADB gửi cú bấm" : "ADB gửi cú bấm và lấy ảnh", clock);
             return result;
         }
-        await TapSalePoint(serial, point, token);
+        await TapSalePoint(serial, point, phone, token);
         return null;
     }
 
@@ -836,29 +837,34 @@ internal sealed class TapWindow : Form
         {
             triedSaleTapSession = true;
             var setup = Stopwatch.StartNew();
-            saleTapSession = await Adb.TapSession.TryOpen(serial, token);
-            saleLog?.Write(saleTapSession == null ? "Dùng lệnh ADB riêng" : saleTapSession.UsesInputService
-                ? "Mở phiên ADB · cmd input" : "Mở phiên ADB · input", setup);
+            saleTapSession = await Adb.TapSession.TryOpen(serial, token,
+                preferScrcpyTouch: preferScrcpySaleTouch && saleRawCaptureDevice == serial);
+            var transport = saleTapSession?.UsesScrcpyTouch == true ? "Mở kênh cảm ứng scrcpy qua USB" :
+                saleTapSession?.UsesInputService == true ? "Mở phiên ADB · cmd input" :
+                saleTapSession != null ? "Mở phiên ADB · input" : "Dùng lệnh ADB riêng";
+            saleLog?.Write(transport, setup);
         }
         return saleTapSession;
     }
 
-    private async Task TapSalePoint(string serial, Point point, CancellationToken token)
+    private async Task TapSalePoint(string serial, Point point, Size phone, CancellationToken token)
     {
         var session = await GetSaleTapSession(serial, token);
         var clock = Stopwatch.StartNew();
-        if (session != null) await session.Tap(point.X, point.Y, token);
+        if (session != null) await session.Tap(point, phone, token);
         else await Adb.Tap(serial, point.X, point.Y, token);
-        saleLog?.Write("ADB xác nhận gửi cú bấm", clock);
+        saleLog?.Write(session?.UsesScrcpyTouch == true ? "Đã gửi cú chạm qua scrcpy USB" : "ADB xác nhận gửi cú bấm", clock);
     }
 
     private static Point ScanPointToPhone(Point point, Size phone, Size scan) =>
         ScreenCoordinates.ToDesktop(point, new Rectangle(Point.Empty, phone), scan);
 
-    private async Task RunSale(string name, Func<CancellationToken, Task> action, CancellationToken token, bool focusScrcpy = true)
+    private async Task RunSale(string name, Func<CancellationToken, Task> action, CancellationToken token,
+        bool focusScrcpy = true, bool preferScrcpyTouch = true)
     {
         selling = true;
         triedSaleTapSession = false;
+        preferScrcpySaleTouch = preferScrcpyTouch;
         triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
@@ -877,7 +883,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V84 · " + name);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V85 · " + name);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -920,7 +926,7 @@ internal sealed class TapWindow : Form
             saleLog?.Write("Kết thúc · scrcpy xác nhận " + fastSaleChecks + " lần · chuyển sang ADB " + saleFrameMisses + " lần", elapsed);
             saleLog?.Dispose();
             saleLog = null;
-            saleTapSession?.Dispose();
+            var session = saleTapSession;
             saleTapSession = null;
             saleRawCaptureDevice = null;
             saleScreen = null;
@@ -928,6 +934,7 @@ internal sealed class TapWindow : Form
             selling = false;
             if (minimizedForSale && !closing && WindowState == FormWindowState.Minimized)
                 WindowState = windowState;
+            if (session != null) await session.Close();
         }
     }
 
@@ -949,7 +956,8 @@ internal sealed class TapWindow : Form
             "Thu tiền và đăng các lô · " + Seconds(lots),
             "Thời gian còn lại · " + Seconds(other)
         };
-        if (saleTapSession?.UsesInputService == true) summary.Add("ADB dùng dịch vụ chạm trực tiếp của Android.");
+        if (saleTapSession?.UsesScrcpyTouch == true) summary.Add("Các cú chạm bán hàng đi qua kênh điều khiển scrcpy USB.");
+        else if (saleTapSession?.UsesInputService == true) summary.Add("ADB dùng dịch vụ chạm trực tiếp của Android.");
         if (usbCaptureMode == UsbCaptureMode.Gzip) summary.Add("Ảnh ADB USB dùng gzip để giảm dung lượng truyền.");
         summary.AddRange(details);
         saleDetails.SetToolTip(status, string.Join(Environment.NewLine, summary));
@@ -1306,12 +1314,12 @@ internal sealed class TapWindow : Form
             if (session != null)
             {
                 var clock = Stopwatch.StartNew();
-                await session.Tap(point.X, point.Y, token, twice: true);
-                saleLog?.Write("ADB gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
+                await session.Tap(point, size, token, twice: true);
+                saleLog?.Write("Gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
                 return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true,
                     preferFastUsb: expectNewPanel);
             }
-            await TapSalePoint(serial, point, token);
+            await TapSalePoint(serial, point, size, token);
         }
 
         var opened = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
@@ -1347,9 +1355,9 @@ internal sealed class TapWindow : Form
                 var clock = Stopwatch.StartNew();
                 status.Text = prefix + "Đang bán theo mẫu 10 lúa, 1 xu…";
                 await session.TapWheatListing(ScanPointToPhone(panel.WheatItem.Value, screen.Size, scan),
-                    ScanPointToPhone(panel.LowerPrice, screen.Size, scan), ScanPointToPhone(panel.Publish, screen.Size, scan), token);
+                    ScanPointToPhone(panel.LowerPrice, screen.Size, scan), ScanPointToPhone(panel.Publish, screen.Size, scan), screen.Size, token);
                 reusedWheatListings++;
-                saleLog?.Write("ADB dùng mẫu · chọn lúa, đặt giá thấp nhất và đưa ra bán", clock);
+                saleLog?.Write("Dùng mẫu · chọn lúa, đặt giá thấp nhất và đưa ra bán", clock);
                 return null;
             }
         }
@@ -1417,8 +1425,8 @@ internal sealed class TapWindow : Form
                     var publish = ScanPointToPhone(screen.Panel.Publish, screen.Size, scan);
                     var clock = Stopwatch.StartNew();
                     status.Text = prefix + "Đang đặt giá 1 xu và đưa ra bán…";
-                    await session.TapPair(lower.X, lower.Y, publish.X, publish.Y, token);
-                    saleLog?.Write("ADB gửi cùng lượt · chọn giá thấp nhất và đưa ra bán", clock);
+                    await session.TapPair(lower, publish, screen.Size, token);
+                    saleLog?.Write("Gửi cùng lượt · chọn giá thấp nhất và đưa ra bán", clock);
                     return null;
                 }
             }
@@ -1481,7 +1489,7 @@ internal sealed class TapWindow : Form
     private Task TapSaleControl(string serial, Point point, Size size, CancellationToken token)
     {
         var width = WheatSaleDetector.ScanWidth;
-        return TapSalePoint(serial, ScanPointToPhone(point, size, new Size(width, ScanHeight(size, width))), token);
+        return TapSalePoint(serial, ScanPointToPhone(point, size, new Size(width, ScanHeight(size, width))), size, token);
     }
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
@@ -2145,7 +2153,7 @@ internal sealed class TapWindow : Form
                 lastTap = hint = target;
                 var point = ScanPointToPhone(target.Value, phone, current.Size);
                 saleLog?.Write("Nhận diện quầy trên ảnh hiện tại · lượt " + (attempt + 1) + " · " + point.X + ", " + point.Y);
-                await TapSalePoint(serial, point, token);
+                await TapSalePoint(serial, point, phone, token);
                 var fast = await TryReadSaleScreen(phone,
                     frame => Task.Run(() => ReadShopSlots(frame, null, false, ShopSlotState.Sold, token, phoneSize: phone), token),
                     view => view.Slots.Length >= 3, token, frameTimes: FarmShopOpenFrameTimes);

@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -120,17 +121,39 @@ internal static partial class Adb
         catch (Win32Exception) { }
     }
 
-    internal sealed class TapSession : IDisposable
+    internal sealed class TapSession
     {
         private readonly Process process;
+        private readonly TouchSession direct;
         private string input = "input";
         public bool UsesInputService => input == "cmd input";
+        public bool UsesScrcpyTouch => direct != null;
 
         private TapSession(Process process) => this.process = process;
+        private TapSession(TouchSession direct) => this.direct = direct;
 
-        public static async Task<TapSession> TryOpen(string device, CancellationToken token)
+        public static async Task<TapSession> TryOpen(string device, CancellationToken token, bool preferScrcpyTouch)
         {
             token.ThrowIfCancellationRequested();
+            if (preferScrcpyTouch)
+            {
+                using (var startup = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    startup.CancelAfter(1250);
+                    try
+                    {
+                        var touch = await TouchSession.Open(device, startup.Token).ConfigureAwait(false);
+                        return new TapSession(touch);
+                    }
+                    catch (Exception error) when (error is IOException || error is SocketException ||
+                        error is InvalidOperationException || error is Win32Exception ||
+                        error is TimeoutException || error is OperationCanceledException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                    }
+                }
+            }
+
             var process = new Process { StartInfo = new ProcessStartInfo {
                 FileName = "adb.exe", Arguments = Target(device) + " shell -T", UseShellExecute = false,
                 CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
@@ -157,22 +180,54 @@ internal static partial class Adb
             }
             finally
             {
-                if (!ready) session.Dispose();
+                if (!ready) session.CloseShell();
             }
         }
 
-        public Task Tap(int x, int y, CancellationToken token, bool twice = false) =>
-            SendTaps(twice ? TapCommand(x, y) + " && " + TapCommand(x, y) : TapCommand(x, y), token);
+        public async Task Tap(Point point, Size phoneSize, CancellationToken token, bool twice = false)
+        {
+            if (direct == null)
+            {
+                var command = TapCommand(point);
+                await SendTaps(twice ? command + " && " + command : command, token).ConfigureAwait(false);
+                return;
+            }
+            await direct.Tap(point, phoneSize, token).ConfigureAwait(false);
+            if (twice) await TapAfter(point, phoneSize, 75, token).ConfigureAwait(false);
+        }
 
-        public Task TapPair(int firstX, int firstY, int secondX, int secondY, CancellationToken token) =>
-            SendTaps(TapCommand(firstX, firstY) + " && " + TapCommand(secondX, secondY), token);
+        public async Task TapPair(Point first, Point second, Size phoneSize, CancellationToken token)
+        {
+            if (direct == null)
+            {
+                await SendTaps(TapCommand(first) + " && " + TapCommand(second), token).ConfigureAwait(false);
+                return;
+            }
+            await direct.Tap(first, phoneSize, token).ConfigureAwait(false);
+            await TapAfter(second, phoneSize, 90, token).ConfigureAwait(false);
+        }
 
-        public Task TapWheatListing(Point wheat, Point lower, Point publish, CancellationToken token) =>
-            SendTaps(TapCommand(wheat.X, wheat.Y) + " && sleep 0.12 && " + TapCommand(lower.X, lower.Y) +
-                " && sleep 0.09 && " + TapCommand(publish.X, publish.Y), token);
+        public async Task TapWheatListing(Point wheat, Point lower, Point publish, Size phoneSize, CancellationToken token)
+        {
+            if (direct == null)
+            {
+                await SendTaps(TapCommand(wheat) + " && sleep 0.12 && " + TapCommand(lower) +
+                    " && sleep 0.09 && " + TapCommand(publish), token).ConfigureAwait(false);
+                return;
+            }
+            await direct.Tap(wheat, phoneSize, token).ConfigureAwait(false);
+            await TapAfter(lower, phoneSize, 120, token).ConfigureAwait(false);
+            await TapAfter(publish, phoneSize, 90, token).ConfigureAwait(false);
+        }
 
-        private string TapCommand(int x, int y) => string.Format(CultureInfo.InvariantCulture,
-            "{0} tap {1} {2} >/dev/null 2>&1", input, x, y);
+        private async Task TapAfter(Point point, Size phoneSize, int milliseconds, CancellationToken token)
+        {
+            await Task.Delay(milliseconds, token).ConfigureAwait(false);
+            await direct.Tap(point, phoneSize, token).ConfigureAwait(false);
+        }
+
+        private string TapCommand(Point point) => string.Format(CultureInfo.InvariantCulture,
+            "{0} tap {1} {2} >/dev/null 2>&1", input, point.X, point.Y);
 
         private async Task SendTaps(string sequence, CancellationToken token)
         {
@@ -204,7 +259,14 @@ internal static partial class Adb
             }
         }
 
-        public void Dispose()
+        public Task Close()
+        {
+            if (direct != null) return direct.Close();
+            CloseShell();
+            return Task.CompletedTask;
+        }
+
+        private void CloseShell()
         {
             TryKill(process);
             process.Dispose();

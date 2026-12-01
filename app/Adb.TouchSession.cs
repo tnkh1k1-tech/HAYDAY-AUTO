@@ -149,6 +149,27 @@ internal static partial class Adb
             throw new InvalidOperationException("Chưa mở được cảm ứng trực tiếp. Hãy kiểm tra USB và bộ scrcpy 5.0.1.");
         }
 
+        public async Task Tap(Point point, Size phoneSize, CancellationToken token)
+        {
+            if (!IsTouchSize(phoneSize) || !new Rectangle(Point.Empty, phoneSize).Contains(point))
+                throw new InvalidOperationException("Điểm bấm nằm ngoài màn hình điện thoại.");
+
+            token.ThrowIfCancellationRequested();
+            var stream = controller.GetStream();
+            var finished = false;
+            try
+            {
+                Send(stream, Down, 0, point, phoneSize);
+                await Task.Delay(22, token).ConfigureAwait(false);
+                finished = true;
+            }
+            finally
+            {
+                try { Send(stream, Up, 0, point, phoneSize); }
+                catch (IOException) when (!finished) { }
+            }
+        }
+
         public Task Drag(RecordedStep step, Size phoneSize, CancellationToken token) =>
             Drag(new[] { step.Path }, step.DurationMilliseconds, phoneSize, token);
 
@@ -158,8 +179,7 @@ internal static partial class Adb
 
         private async Task Drag(Point[][] paths, int durationMilliseconds, Size phoneSize, CancellationToken token)
         {
-            if (paths.Any(path => path.Length < 2) || phoneSize.Width <= 0 || phoneSize.Height <= 0 ||
-                phoneSize.Width > ushort.MaxValue || phoneSize.Height > ushort.MaxValue)
+            if (paths.Any(path => path.Length < 2) || !IsTouchSize(phoneSize))
                 throw new InvalidOperationException("Đường kéo hoặc kích thước màn hình không hợp lệ.");
             var bounds = new Rectangle(Point.Empty, phoneSize);
             foreach (var path in paths)
@@ -211,6 +231,9 @@ internal static partial class Adb
                     throw new IOException("Chưa nhả được thao tác cảm ứng.", releaseError);
             }
         }
+
+        private static bool IsTouchSize(Size size) =>
+            size.Width > 0 && size.Height > 0 && size.Width <= ushort.MaxValue && size.Height <= ushort.MaxValue;
 
         private void Send(NetworkStream stream, byte action, int finger, Point point, Size screen)
         {
