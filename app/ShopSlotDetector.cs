@@ -82,15 +82,22 @@ internal static partial class ShopSlotDetector
     public static ShopSlot[] FindInPreviousGrid(byte[] rgb, int width, int height, CancellationToken token,
         ShopSlot previousSlot) => FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: true);
 
-    public static ShopSlot FindListing(byte[] rgb, Size size, ShopSlot previousSlot, CancellationToken token)
+    public static ShopSlot FindListing(byte[] rgb, Size size, ShopSlot previousSlot, CancellationToken token) =>
+        FindAtSlot(WheatIcon, rgb, size, previousSlot, token) ??
+        FindAtSlot(SoldLabel, rgb, size, previousSlot, token);
+
+    public static ShopSlot FindSlotToReopen(byte[] rgb, Size size, ShopSlot previousSlot, CancellationToken token)
     {
-        var anchors = new[] { previousSlot };
-        ShopSlot FindMatch(Signature shape) => FindMatches(shape, rgb, size.Width, size.Height, anchors, token,
+        var empty = FindAtSlot(EmptyLabel, rgb, size, previousSlot, token) ??
+            FindAtSlot(EmptyLabelCompact, rgb, size, previousSlot, token);
+        return empty ?? (previousSlot.State == ShopSlotState.Sold
+            ? FindAtSlot(SoldLabel, rgb, size, previousSlot, token) : null);
+    }
+
+    private static ShopSlot FindAtSlot(Signature shape, byte[] rgb, Size size, ShopSlot previousSlot,
+        CancellationToken token) => FindMatches(shape, rgb, size.Width, size.Height, new[] { previousSlot }, token,
             usePreviousGrid: true, onlyNear: previousSlot)
             .FirstOrDefault(slot => IsSameSlot(previousSlot, slot) && CanTouch(slot, size));
-
-        return FindMatch(WheatIcon) ?? FindMatch(SoldLabel);
-    }
 
     private static ShopSlot[] FindSlots(byte[] rgb, int width, int height, CancellationToken token,
         ShopSlot previousSlot, bool usePreviousGrid)

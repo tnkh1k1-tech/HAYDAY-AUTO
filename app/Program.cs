@@ -29,6 +29,8 @@ internal sealed class TapWindow : Form
 {
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
     private static readonly int[] FastUsbSaleFrameTimes = { 0, 25, 55, 95 };
+    private const int ShopReturnDelayMilliseconds = 180;
+    private const int CollectToOpenDelayMilliseconds = 115;
     private const int ScrcpyMissesBeforeAdb = 2;
     private const int ScrcpyRetryInterval = 5;
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
@@ -123,6 +125,7 @@ internal sealed class TapWindow : Form
     private SaleRunLog saleLog;
     private TimeSpan saleSetupTime;
     private readonly Stopwatch saleSweepTime = new Stopwatch();
+    private readonly Stopwatch saleShopReturnTime = new Stopwatch();
     private readonly List<(TimeSpan Duration, int AdbFallbacks, bool Collected)> saleLotTimes =
         new List<(TimeSpan Duration, int AdbFallbacks, bool Collected)>();
     private Size recordingSize;
@@ -145,7 +148,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v86";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v87";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -885,12 +888,13 @@ internal sealed class TapWindow : Form
         saleDetails.SetToolTip(status, null);
         saleSetupTime = TimeSpan.Zero;
         saleSweepTime.Reset();
+        saleShopReturnTime.Reset();
         var windowState = WindowState;
         var minimizedForSale = false;
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V86 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V87 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1088,6 +1092,7 @@ internal sealed class TapWindow : Form
                 }
                 if (advanceAfterTap)
                 {
+                    if (saleRawCaptureDevice == serial) saleShopReturnTime.Restart();
                     CountFirstLot();
                     if (completed == lotLimit)
                     {
@@ -1287,8 +1292,18 @@ internal sealed class TapWindow : Form
     {
         var size = before.PhoneSize;
         var collect = slot.State == ShopSlotState.Sold;
+        var fastUsb = advanceAfterTap && saleRawCaptureDevice == serial;
         status.Text = progress() + (collect ? "Đang thu tiền và mở ô bán…" : "Đang mở ô trống tiếp theo…");
-        var screen = await OpenSaleSlot(serial, slot, size, advanceAfterTap, token);
+        if (fastUsb && saleShopReturnTime.IsRunning)
+        {
+            var wait = ShopReturnDelayMilliseconds - (int)saleShopReturnTime.ElapsedMilliseconds;
+            if (wait > 0)
+            {
+                saleLog?.Write("Chờ bảng giá đóng trước khi mở ô tiếp theo · " + wait + " ms");
+                await Task.Delay(wait, token);
+            }
+        }
+        var screen = await OpenSaleSlot(serial, slot, size, advanceAfterTap, token, retryFromFrame: fastUsb);
         if (screen.Panel == null)
         {
             saleLog?.Write("Bảng giá chưa mở · đọc lại vị trí ô kế tiếp");
@@ -1305,14 +1320,44 @@ internal sealed class TapWindow : Form
         if (collect) reportCollected();
         var prefix = progress();
         var captured = await PublishWheat(serial, screen, prefix, token, captureAfter: !advanceAfterTap);
-        if (advanceAfterTap) return null;
+        if (advanceAfterTap)
+        {
+            if (fastUsb) saleShopReturnTime.Restart();
+            return null;
+        }
         if (!closing) status.Text = prefix + "Đang kiểm tra lô vừa đăng…";
         saleLog?.Write("Kiểm tra quầy sau khi đăng");
         return await ReadAfterListing(serial, slot, before, captured, token);
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> OpenSaleSlot(string serial, ShopSlot slot, Size size,
-        bool expectNewPanel, CancellationToken token)
+        bool expectNewPanel, CancellationToken token, bool retryFromFrame = false)
+    {
+        var fastUsb = expectNewPanel && saleRawCaptureDevice == serial;
+        var (captured, sentPair) = await TapSaleSlot(serial, slot, size, fastUsb, token);
+        async Task<bool> RetryOpening(Bitmap frame)
+        {
+            const int width = ShopSlotDetector.ScanWidth;
+            var scan = new Size(width, ScanHeight(size, width));
+            var retry = await Task.Run(() =>
+            {
+                var rgb = ShopImageResampler.Resize(ReadBgra(frame, token), frame.Size, scan, token);
+                return ShopSlotDetector.FindSlotToReopen(rgb, scan, slot, token);
+            }, token);
+            if (retry == null) return false;
+            saleLog?.Write(retry.State == ShopSlotState.Empty
+                ? "Ảnh vừa đọc thấy ô đã trống · bấm mở bảng giá"
+                : "Ảnh vừa đọc thấy ô còn tiền · bấm thu tiền và mở bảng giá");
+            await TapSaleSlot(serial, retry, size, fastUsb, token);
+            return true;
+        }
+        return await WaitForSalePanel(serial, size, token, captured, requireNewPanel: expectNewPanel,
+            allowMissingPanel: sentPair, preferFastUsb: expectNewPanel,
+            retryOpening: retryFromFrame ? (Func<Bitmap, Task<bool>>)RetryOpening : null);
+    }
+
+    private async Task<(byte[] Captured, bool SentPair)> TapSaleSlot(string serial, ShopSlot slot, Size size,
+        bool fastUsb, CancellationToken token)
     {
         if (slot.State == ShopSlotState.Sold)
         {
@@ -1322,17 +1367,16 @@ internal sealed class TapWindow : Form
             if (session != null)
             {
                 var clock = Stopwatch.StartNew();
-                await session.Tap(point, size, token, twice: true, pace: saleReadPace);
+                var gap = fastUsb ? CollectToOpenDelayMilliseconds : Math.Max(30, (75 + saleReadPace - 1) / saleReadPace);
+                await session.Tap(point, size, token, twice: true, repeatDelayMilliseconds: gap);
                 saleLog?.Write("Gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
-                return await WaitForSalePanel(serial, size, token, requireNewPanel: expectNewPanel, allowMissingPanel: true,
-                    preferFastUsb: expectNewPanel);
+                return (null, true);
             }
             await TapSalePoint(serial, point, size, token);
         }
 
         var opened = await TapAndCaptureScanPoint(serial, slot.Center, size, ShopSlotDetector.ScanWidth, token);
-        return await WaitForSalePanel(serial, size, token, opened, requireNewPanel: expectNewPanel,
-            preferFastUsb: expectNewPanel);
+        return (opened, false);
     }
 
     private async Task<ShopSnapshot> ReadAfterListing(string serial, ShopSlot slot, ShopSnapshot before, byte[] captured,
@@ -1556,7 +1600,8 @@ internal sealed class TapWindow : Form
     private async Task<(WheatSalePanel Panel, Size Size)> WaitForSalePanel(string serial, Size expectedSize,
         CancellationToken token, byte[] captured = null, bool requireWheat = false, bool afterAdjustment = false,
         bool adbOnly = false, bool afterPriceChange = false, bool requirePublishReady = false, bool requireNewPanel = false,
-        bool allowMissingPanel = false, bool preferFastUsb = false, bool requireOneCoin = false)
+        bool allowMissingPanel = false, bool preferFastUsb = false, bool requireOneCoin = false,
+        Func<Bitmap, Task<bool>> retryOpening = null)
     {
         var clock = Stopwatch.StartNew();
         var priceMiss = false;
@@ -1638,7 +1683,16 @@ internal sealed class TapWindow : Form
                     screen = await InspectSalePanel(frame, token, useLayoutHint: !needsQuantity);
                 saleLog?.Write("Đọc màn hình đặt giá từ ADB #" + (attempt + 1) +
                     " · " + DescribeSalePanel(screen.Panel), clock);
-                if (screen.Panel == null || (needsQuantity && !screen.Panel.WheatSelected)) continue;
+                if (screen.Panel == null)
+                {
+                    if (retryOpening != null && await retryOpening(frame))
+                    {
+                        retryOpening = null;
+                        checks = Math.Max(checks, attempt + 2);
+                    }
+                    continue;
+                }
+                if (needsQuantity && !screen.Panel.WheatSelected) continue;
                 if (requireNewPanel)
                 {
                     if (screen.Panel.IsNewListing) return screen;
