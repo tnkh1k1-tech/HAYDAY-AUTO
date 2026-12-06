@@ -19,18 +19,16 @@ internal sealed class FarmFrame
 
 internal sealed class FarmHarvestPlan
 {
-    public FarmHarvestPlan(Rectangle[] areas, Point start, (int Y, int Left, int Right)[] rows, bool isCleanup)
+    public FarmHarvestPlan(Rectangle[] areas, Point start, (int Y, int Left, int Right)[] rows)
     {
         Areas = areas;
         Start = start;
         Rows = rows;
-        IsCleanup = isCleanup;
     }
 
     public Rectangle[] Areas { get; }
     public Point Start { get; }
     public (int Y, int Left, int Right)[] Rows { get; }
-    public bool IsCleanup { get; }
 }
 
 internal static class FarmVision
@@ -38,8 +36,7 @@ internal static class FarmVision
     public const int Width = 512;
     private const int SweepStep = 8;
 
-    public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token, Rectangle[] checkedFields = null,
-        bool combinePatches = false)
+    public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token, Rectangle[] checkedFields = null)
     {
         var width = frame.Size.Width;
         var height = frame.Size.Height;
@@ -55,7 +52,7 @@ internal static class FarmVision
         }
 
         var queue = new int[mask.Length];
-        var patches = combinePatches ? new List<FarmHarvestPlan>() : null;
+        var patches = new List<FarmHarvestPlan>();
         FarmHarvestPlan largestSweep = null;
         var largestCount = 0;
         for (var y = scan.Top; y < scan.Bottom; y++)
@@ -84,7 +81,6 @@ internal static class FarmVision
             }
 
             var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
-            if (patches == null && count <= largestCount) continue;
             var broad = count >= width * height / 20 && box.Width >= width / 5 && box.Height >= height / 5 &&
                 count >= box.Width * box.Height * .45;
             var plausibleShape = count >= 650 || (box.Width < width / 4 && box.Height < height / 3 &&
@@ -93,28 +89,28 @@ internal static class FarmVision
                 plausibleShape && count >= box.Width * box.Height * .50 &&
                 HasFieldSurroundings(frame, box, out var tilled) &&
                 (tilled || (box.Left > scan.Left && box.Top > scan.Top)) && IsDenseWheat(frame, queue, count, tilled);
-            // After alignment, thin wheat strips inside a confirmed field can use a smaller component threshold.
-            var cleanup = !broad && !compact && checkedFields != null &&
+            // Look for thin wheat strips with a lower threshold only near a recognized field.
+            var thin = !broad && !compact && checkedFields != null &&
                 count >= 18 && box.Width >= 3 && box.Height >= 3 && count >= box.Width * box.Height * .52 &&
                 InCheckedField(box, checkedFields) && IsDenseWheat(frame, queue, count, tilled: false, minimumDense: 22);
-            if (!broad && !compact && !cleanup) continue;
-            var sweep = PlanSweep(frame, box, queue, count, broad, cleanup);
+            if (!broad && !compact && !thin) continue;
+            var sweep = PlanSweep(frame, box, queue, count, broad, thin);
             if (sweep == null) continue;
-            patches?.Add(sweep);
+            patches.Add(sweep);
             if (count > largestCount)
             {
                 largestSweep = sweep;
                 largestCount = count;
             }
         }
-        if (patches == null || largestSweep == null) return largestSweep;
+        if (largestSweep == null || patches.Count == 1) return largestSweep;
 
         // Keep the rows of each patch together so one continuous stroke can finish it before moving on.
         var start = largestSweep.Start;
         var ordered = patches.OrderBy(patch => Math.Abs(patch.Start.X - start.X) +
             Math.Abs(patch.Start.Y - start.Y)).ToArray();
         return new FarmHarvestPlan(ordered.SelectMany(patch => patch.Areas).ToArray(), start,
-            ordered.SelectMany(patch => patch.Rows).ToArray(), isCleanup: true);
+            ordered.SelectMany(patch => patch.Rows).ToArray());
     }
 
     private static bool InCheckedField(Rectangle crop, Rectangle[] checkedFields)
@@ -128,7 +124,7 @@ internal static class FarmVision
         return false;
     }
 
-    private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count, bool broad, bool cleanup)
+    private static FarmHarvestPlan PlanSweep(FarmFrame frame, Rectangle box, int[] component, int count, bool broad, bool thin)
     {
         var width = frame.Size.Width;
         var rows = new (int Left, int Right, int Count)[box.Height];
@@ -143,19 +139,18 @@ internal static class FarmVision
         }
 
         var candidates = new List<(int Y, int Left, int Right)>();
-        var inset = cleanup ? 1 : 2;
-        var minimumSpan = broad ? 18 : cleanup ? 3 : 6;
+        var inset = 1;
+        var minimumSpan = thin ? 3 : 4;
         for (var y = box.Top + inset; y < box.Bottom - inset; y++)
         {
             var row = rows[y - box.Top];
-            var span = row.Right - row.Left + 1;
-            if (span >= minimumSpan && row.Count >= span * .8)
-                candidates.Add((y, row.Left + inset - 1, row.Right - inset + 1));
+            if (row.Count >= minimumSpan)
+                candidates.Add((y, row.Left, row.Right));
         }
         if (candidates.Count == 0) return null;
 
         var rowsToSweep = new List<(int Y, int Left, int Right)> { candidates[0] };
-        var step = broad ? 8 : cleanup ? 3 : 5;
+        var step = broad ? 6 : thin ? 3 : 4;
         foreach (var row in candidates)
             if (row.Y - rowsToSweep.Last().Y >= step) rowsToSweep.Add(row);
         var last = candidates.Last();
@@ -168,13 +163,13 @@ internal static class FarmVision
             .OrderBy(x => Math.Abs(x - center)).Select(x => (int?)x).FirstOrDefault();
         if (!startX.HasValue) return null;
         var start = new Point(startX.Value, middle.Y);
-        return new FarmHarvestPlan(new[] { box }, start, rowsToSweep.ToArray(), cleanup);
+        return new FarmHarvestPlan(new[] { box }, start, rowsToSweep.ToArray());
     }
 
     public static Point[] BuildHarvestSweep(FarmHarvestPlan plan, Size size, Point offset)
     {
         var bands = HarvestBands(size);
-        var rows = VisibleHarvestRows(plan, bands, offset).ToArray();
+        var rows = ShiftHarvestRows(plan, bands, offset);
         if (rows.Length == 0) return Array.Empty<Point>();
         var selected = FarmViewAlignment.Move(plan.Start, offset);
         return BuildHarvestSweep(rows, bands, selected, reverse: false);
@@ -183,7 +178,7 @@ internal static class FarmVision
     public static (Point[] Left, Point[] Right)? BuildTwoFingerHarvestSweep(FarmHarvestPlan plan, Size size, Point offset)
     {
         var bands = HarvestBands(size);
-        var rows = VisibleHarvestRows(plan, bands, offset).ToArray();
+        var rows = ShiftHarvestRows(plan, bands, offset);
         if (rows.Count(row => row.Right - row.Left >= 70) < 4) return null;
 
         var left = new List<(int Y, int Left, int Right)>();
@@ -204,17 +199,12 @@ internal static class FarmVision
             BuildHarvestSweep(right, bands, null, reverse: true));
     }
 
-    private static IEnumerable<(int Y, int Left, int Right)> VisibleHarvestRows(FarmHarvestPlan plan, Rectangle[] bands, Point offset)
+    private static (int Y, int Left, int Right)[] ShiftHarvestRows(FarmHarvestPlan plan, Rectangle[] bands, Point offset)
     {
-        foreach (var row in plan.Rows)
-        {
-            var y = row.Y + offset.Y;
-            var band = bands.FirstOrDefault(bounds => y >= bounds.Top && y < bounds.Bottom);
-            if (band.IsEmpty) continue;
-            var left = Math.Max(band.Left, row.Left + offset.X);
-            var right = Math.Min(band.Right - 1, row.Right + offset.X);
-            if (left <= right) yield return (y, left, right);
-        }
+        var rows = plan.Rows.Select(row => (Y: row.Y + offset.Y, Left: row.Left + offset.X, Right: row.Right + offset.X))
+            .ToArray();
+        return rows.All(row => bands.Any(band => band.Contains(row.Left, row.Y) && band.Contains(row.Right, row.Y)))
+            ? rows : Array.Empty<(int Y, int Left, int Right)>();
     }
 
     private static Point[] BuildHarvestSweep(IEnumerable<(int Y, int Left, int Right)> rows,
@@ -276,11 +266,11 @@ internal static class FarmVision
 
     public static Point Center(Rectangle box) => new Point(box.Left + box.Width / 2, box.Top + box.Height / 2);
 
-    public static bool WasHarvested(FarmFrame before, FarmFrame after, Rectangle crop, bool cleanup = false)
+    public static bool WasHarvested(FarmFrame before, FarmFrame after, Rectangle crop)
     {
         if (before.Size != after.Size) return false;
         var previous = CountGold(before, crop);
-        return previous >= (cleanup ? 18 : 25) && previous - CountGold(after, crop) >= Math.Min(80, (previous + 2) / 3);
+        return previous >= 18 && previous - CountGold(after, crop) >= Math.Min(80, (previous + 2) / 3);
     }
 
     public static bool SameView(FarmFrame before, FarmFrame after, Rectangle[] harvestedAreas)

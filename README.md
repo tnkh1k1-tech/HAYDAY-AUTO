@@ -46,7 +46,7 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ## Cào và gieo lúa riêng
 
-- **Cào lúa** nhận diện lúa chín, cào và kiểm tra các dải còn sót. Có thể bật **Thử cào 2 ngón** trước khi bấm.
+- **Cào lúa** quét các cụm lúa chín trong khung trước khi kéo cào một lượt. Sau đó tool báo kết quả kiểm tra, kể cả khi còn lúa chín. **Thử cào 2 ngón** áp dụng khi ruộng có một cụm đủ rộng.
 - **Gieo lúa** nhận diện đất trống và kiểm tra mạ sau khi gieo. Nếu ruộng vẫn ở cùng khung với lượt cào vừa xác nhận, tool có thể dùng lại mốc ruộng. Có thể dùng nút này sau khi cào bằng tay.
 
 Mở scrcpy ở màn hình ngang và đưa ruộng cần xử lý vào khung. Hai nút tự động gửi đường kéo trực tiếp tới điện thoại. Dùng bộ scrcpy 5.0.1 đã giải nén đầy đủ, có tệp `scrcpy-server` cạnh `scrcpy.exe`. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng.
