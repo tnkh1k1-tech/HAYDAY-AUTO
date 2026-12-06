@@ -23,7 +23,7 @@ internal static partial class Adb
         private readonly string remoteJar;
         private readonly byte[] packet = new byte[32];
         private Process server;
-        private TcpClient controller;
+        private NetworkStream controller;
         private int port;
         private bool uploadAttempted;
 
@@ -108,7 +108,7 @@ internal static partial class Adb
             server.BeginErrorReadLine();
         }
 
-        private async Task<TcpClient> Connect(CancellationToken token)
+        private async Task<NetworkStream> Connect(CancellationToken token)
         {
             var clock = Stopwatch.StartNew();
             var marker = new byte[1];
@@ -116,22 +116,36 @@ internal static partial class Adb
             {
                 token.ThrowIfCancellationRequested();
                 if (server.HasExited) break;
-                var client = new TcpClient { NoDelay = true, SendTimeout = 1200 };
-                var connected = false;
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    NoDelay = true,
+                    SendTimeout = 1200
+                };
+                NetworkStream stream = null;
+                var keepStream = false;
                 try
                 {
                     using (var probe = CancellationTokenSource.CreateLinkedTokenSource(token))
-                    using (probe.Token.Register(client.Close))
                     {
-                        probe.CancelAfter(500);
-                        await client.ConnectAsync(IPAddress.Loopback, port).ConfigureAwait(false);
-                        connected = await client.GetStream().ReadAsync(marker, 0, marker.Length, probe.Token)
-                            .ConfigureAwait(false) == 1 && marker[0] == 0;
-                        probe.CancelAfter(Timeout.Infinite);
-                        connected = connected && !probe.IsCancellationRequested;
+                        bool receivedMarker;
+                        // The callback closes the same Socket used by BeginConnect, even if it runs before connection starts.
+                        using (probe.Token.Register(socket.Close))
+                        {
+                            probe.CancelAfter(500);
+                            await Task.Factory.FromAsync(socket.BeginConnect, socket.EndConnect,
+                                IPAddress.Loopback, port, null).ConfigureAwait(false);
+                            stream = new NetworkStream(socket, ownsSocket: true);
+                            receivedMarker = await stream.ReadAsync(marker, 0, marker.Length, probe.Token)
+                                .ConfigureAwait(false) == 1 && marker[0] == 0;
+                            probe.CancelAfter(Timeout.Infinite);
+                        }
+                        token.ThrowIfCancellationRequested();
+                        if (receivedMarker && !probe.IsCancellationRequested)
+                        {
+                            keepStream = true;
+                            return stream;
+                        }
                     }
-                    token.ThrowIfCancellationRequested();
-                    if (connected) return client;
                 }
                 catch (Exception error) when (error is IOException || error is SocketException ||
                     error is ObjectDisposedException || error is OperationCanceledException)
@@ -140,7 +154,11 @@ internal static partial class Adb
                 }
                 finally
                 {
-                    if (!connected || token.IsCancellationRequested) client.Close();
+                    if (!keepStream)
+                    {
+                        if (stream == null) socket.Dispose();
+                        else stream.Dispose();
+                    }
                 }
                 await Task.Delay(70, token).ConfigureAwait(false);
             }
@@ -155,7 +173,7 @@ internal static partial class Adb
                 throw new InvalidOperationException("Điểm bấm nằm ngoài màn hình điện thoại.");
 
             token.ThrowIfCancellationRequested();
-            var stream = controller.GetStream();
+            var stream = controller;
             var finished = false;
             try
             {
@@ -188,7 +206,7 @@ internal static partial class Adb
                     throw new InvalidOperationException("Có điểm kéo nằm ngoài màn hình điện thoại.");
 
             token.ThrowIfCancellationRequested();
-            var stream = controller.GetStream();
+            var stream = controller;
             var last = new int[paths.Length];
             var ticks = paths.Max(path => path.Length) - 1;
             var pressed = 0;
@@ -260,7 +278,7 @@ internal static partial class Adb
 
         public async Task Close()
         {
-            controller?.Close();
+            controller?.Dispose();
             if (server != null)
             {
                 TryKill(server);

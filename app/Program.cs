@@ -147,7 +147,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v99";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v100";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -837,8 +837,11 @@ internal sealed class TapWindow : Form
             var setup = Stopwatch.StartNew();
             try
             {
-                saleTapSession = await Adb.TapSession.TryOpen(serial, token,
+                var attempt = await Adb.TapSession.TryOpen(serial, token,
                     preferScrcpyTouch: preferScrcpySaleTouch && saleRawCaptureDevice == serial);
+                saleTapSession = attempt.Session;
+                if (attempt.DirectFallbackReason != null)
+                    saleLog?.Write("Chuyển từ cảm ứng scrcpy sang ADB · " + attempt.DirectFallbackReason);
             }
             catch (NullReferenceException error)
             {
@@ -894,7 +897,7 @@ internal sealed class TapWindow : Form
         try
         {
             var pace = logFile == "sale-latest.log" ? " · nhịp bán ×" + saleReadPace : "";
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V99 · " + name + pace, logFile);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V100 · " + name + pace, logFile);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {

@@ -143,6 +143,7 @@ internal static partial class Adb
 
     internal sealed class TapSession
     {
+        private const int DirectStartupTimeoutMilliseconds = 2000;
         private readonly Process process;
         private readonly TouchSession direct;
         private string input = "input";
@@ -152,24 +153,29 @@ internal static partial class Adb
         private TapSession(Process process) => this.process = process;
         private TapSession(TouchSession direct) => this.direct = direct;
 
-        public static async Task<TapSession> TryOpen(string device, CancellationToken token, bool preferScrcpyTouch)
+        public static async Task<(TapSession Session, string DirectFallbackReason)> TryOpen(string device,
+            CancellationToken token, bool preferScrcpyTouch)
         {
             token.ThrowIfCancellationRequested();
+            string directFallbackReason = null;
             if (preferScrcpyTouch)
             {
                 using (var startup = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    startup.CancelAfter(1250);
+                    startup.CancelAfter(DirectStartupTimeoutMilliseconds);
                     try
                     {
                         var touch = await TouchSession.Open(device, startup.Token).ConfigureAwait(false);
-                        return new TapSession(touch);
+                        return (new TapSession(touch), null);
                     }
                     catch (Exception error) when (error is IOException || error is SocketException ||
                         error is InvalidOperationException || error is Win32Exception ||
                         error is TimeoutException || error is OperationCanceledException)
                     {
                         token.ThrowIfCancellationRequested();
+                        directFallbackReason = startup.IsCancellationRequested
+                            ? "Hết " + DirectStartupTimeoutMilliseconds + " ms chờ mở kênh cảm ứng scrcpy"
+                            : error.GetType().Name + " · " + error.Message;
                     }
                 }
             }
@@ -191,12 +197,12 @@ internal static partial class Adb
                     1500, token).ConfigureAwait(false);
                 ready = reply == "direct" || reply == "ready";
                 if (reply == "direct") session.input = "cmd input";
-                return ready ? session : null;
+                return (ready ? session : null, directFallbackReason);
             }
             catch (Exception error) when (error is IOException || error is InvalidOperationException || error is Win32Exception)
             {
                 token.ThrowIfCancellationRequested();
-                return null;
+                return (null, directFallbackReason);
             }
             finally
             {
