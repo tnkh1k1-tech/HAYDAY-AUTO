@@ -124,6 +124,22 @@ internal static partial class WheatSaleDetector
             ? ReadPanel(frame, layout, selectedOnly: true) : null;
     }
 
+    public static WheatSalePanel FindReusableListing(byte[] rgb, Size size, WheatSalePanel verified, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!verified.IsNewListing || !verified.HasBatchStock) return null;
+        var layout = verified.Layout;
+        var bounds = new Rectangle(Point.Empty, size);
+        if (!HasCloseButton(rgb, bounds, layout)) return null;
+
+        // The label on the disabled button can blur in scrcpy. Check the same control, item and stock instead.
+        var frame = new SaleFrame(rgb, bounds);
+        if (!frame.HasDisabledPublishButton(layout) ||
+            frame.Match(layout, WheatTitle, 0, 0, out _, minimumScore: .80) >= .80) return null;
+        var listing = ReadPanel(frame, layout);
+        return listing.IsNewListing && listing.HasBatchStock && listing.WheatItem == verified.WheatItem ? listing : null;
+    }
+
     private static WheatSalePanel ReadPanel(SaleFrame frame, Transform layout, bool selectedOnly = false)
     {
         var samples = layout.WithCachedCoordinates();
@@ -307,7 +323,9 @@ internal static partial class WheatSaleDetector
         }
 
         public bool HasPublishButton(Transform map) =>
-            IsGoldButton(map, 581, 450) || HasButtonColor(map, 581, 450, Gray);
+            IsGoldButton(map, 581, 450) || HasDisabledPublishButton(map);
+
+        public bool HasDisabledPublishButton(Transform map) => HasButtonColor(map, 581, 450, Gray);
 
         public bool IsGoldButton(Transform map, int x, int y) => HasButtonColor(map, x, y, Gold);
 

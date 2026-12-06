@@ -147,7 +147,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v94";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v95";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -893,7 +893,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V94 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V95 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -976,7 +976,8 @@ internal sealed class TapWindow : Form
     private async Task<T> TryReadSaleScreen<T>(Size expectedSize, Func<Bitmap, Task<T>> read,
         Func<T, bool> confirmed, CancellationToken token, int maxAttempts = int.MaxValue, int[] frameTimes = null,
         Func<T, string> describe = null, Action<Bitmap, T> onLastMiss = null, SaleReadStep? step = null,
-        bool preferAdbAfterMisses = false, bool exactFrameTimes = false) where T : class
+        bool preferAdbAfterMisses = false, bool exactFrameTimes = false,
+        int scrcpyRetryInterval = ScrcpyRetryInterval) where T : class
     {
         var source = saleScreen;
         if (source == null) return null;
@@ -993,7 +994,7 @@ internal sealed class TapWindow : Form
         if (step.HasValue && consecutiveSaleReadMisses.TryGetValue(step.Value, out consecutiveMisses) &&
             consecutiveMisses >= ScrcpyMissesBeforeAdb)
         {
-            if (preferAdbAfterMisses && consecutiveMisses < ScrcpyMissesBeforeAdb + ScrcpyRetryInterval)
+            if (preferAdbAfterMisses && consecutiveMisses < ScrcpyMissesBeforeAdb + scrcpyRetryInterval)
             {
                 token.ThrowIfCancellationRequested();
                 consecutiveSaleReadMisses[step.Value] = consecutiveMisses + 1;
@@ -1038,7 +1039,7 @@ internal sealed class TapWindow : Form
         {
             if (step.HasValue)
             {
-                var limit = ScrcpyMissesBeforeAdb + ScrcpyRetryInterval;
+                var limit = ScrcpyMissesBeforeAdb + scrcpyRetryInterval;
                 consecutiveSaleReadMisses[step.Value] = consecutiveMisses < limit
                     ? consecutiveMisses + 1 : ScrcpyMissesBeforeAdb;
             }
@@ -1548,7 +1549,7 @@ internal sealed class TapWindow : Form
     }
 
     private static WheatSalePanel ReadSalePanel(Bitmap frame, Size phoneSize, CancellationToken token, WheatSalePanel previous,
-        bool knownLayoutOnly, WheatSalePanelReadCache cache, bool selectedRegionOnly)
+        bool knownLayoutOnly, WheatSalePanelReadCache cache, bool selectedRegionOnly, WheatSalePanel verifiedListing)
     {
         var width = WheatSaleDetector.ScanWidth;
         var height = ScanHeight(phoneSize, width);
@@ -1561,8 +1562,9 @@ internal sealed class TapWindow : Form
             return WheatSaleDetector.FindSelectedPanel(selectedPixels, bounds, previous.Layout, token);
         }
         var pixels = ReadRgb(frame, width, height, token);
-        return cache == null ? WheatSaleDetector.Find(pixels, width, height, token, previous, knownLayoutOnly) :
-            cache.Read(pixels, scanSize, previous, knownLayoutOnly, token);
+        var reusable = verifiedListing == null ? null : WheatSaleDetector.FindReusableListing(pixels, scanSize, verifiedListing, token);
+        return reusable ?? (cache == null ? WheatSaleDetector.Find(pixels, width, height, token, previous, knownLayoutOnly) :
+            cache.Read(pixels, scanSize, previous, knownLayoutOnly, token));
     }
 
     private async Task<(WheatSalePanel Panel, Size Size, ShopSnapshot Shop)> ScanSaleStart(string serial,
@@ -1595,12 +1597,12 @@ internal sealed class TapWindow : Form
 
     private async Task<(WheatSalePanel Panel, Size Size)> InspectSalePanel(Bitmap frame, CancellationToken token,
         Size? phoneSize = null, bool useLayoutHint = true, bool knownLayoutOnly = false, WheatSalePanelReadCache cache = null,
-        bool selectedRegionOnly = false)
+        bool selectedRegionOnly = false, WheatSalePanel verifiedListing = null)
     {
         var size = phoneSize ?? frame.Size;
         var layoutHint = useLayoutHint && size == lastSalePanel.Size ? lastSalePanel.Panel : null;
         var panel = await Task.Run(() => ReadSalePanel(frame, size, token, layoutHint, knownLayoutOnly && layoutHint != null,
-            cache, selectedRegionOnly), token);
+            cache, selectedRegionOnly, verifiedListing), token);
         if (panel != null) lastSalePanel = (panel, size);
         return (panel, size);
     }
@@ -1618,6 +1620,7 @@ internal sealed class TapWindow : Form
         var fastUsb = preferFastUsb && saleRawCaptureDevice == serial;
         var fastOpening = fastUsb && requireNewPanel;
         var fastSelection = fastUsb && requireWheat;
+        var verifiedListing = fastOpening && learnedWheatListing.Size == expectedSize ? learnedWheatListing.Panel : null;
         saleLog?.Write(afterPriceChange
             ? "Chờ xác nhận giá 1 xu" + (quickPriceCheck ? " · ưu tiên ADB sau 4 ảnh scrcpy" : "")
             : requirePublishReady ? "Chờ bảng giá sẵn sàng đăng 10 lúa" :
@@ -1652,7 +1655,7 @@ internal sealed class TapWindow : Form
                 // The final opening frame can discover a layout that has shifted during the transition.
                 var knownLayoutOnly = fastOpening ? probes < FastUsbOpenFrameTimes.Length : fastUsb || probes <= 2;
                 return (await InspectSalePanel(frame, token, expectedSize, knownLayoutOnly: knownLayoutOnly,
-                    cache: cache, selectedRegionOnly: fastSelection)).Panel;
+                    cache: cache, selectedRegionOnly: fastSelection, verifiedListing: verifiedListing)).Panel;
             }
             var fastPanel = await TryReadSaleScreen(expectedSize, ReadScrcpyPanel,
                 Confirm, token,
@@ -1662,8 +1665,10 @@ internal sealed class TapWindow : Form
                 describe: DescribeSalePanel,
                 onLastMiss: afterPriceChange ? (Action<Bitmap, WheatSalePanel>)CheckPriceMiss : null,
                 step: step,
-                preferAdbAfterMisses: fastUsb && !fastOpening && step != SaleReadStep.AdjustPrice && step != SaleReadStep.AdjustQuantity,
-                exactFrameTimes: fastOpening);
+                preferAdbAfterMisses: fastUsb && (!fastOpening || verifiedListing != null) &&
+                    step != SaleReadStep.AdjustPrice && step != SaleReadStep.AdjustQuantity,
+                exactFrameTimes: fastOpening,
+                scrcpyRetryInterval: fastOpening ? 2 : ScrcpyRetryInterval);
             if (cache.ReusedReads > 0)
                 saleLog?.Write("Dùng lại nhận diện bảng giá · " + cache.ReusedReads + " ảnh trùng");
             if (fastPanel != null)
