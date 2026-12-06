@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 internal static partial class Adb
 {
     private static readonly Regex SerialPattern = new Regex(@"^[A-Za-z0-9_.:\-\[\]]+$", RegexOptions.CultureInvariant);
+    private const int SelectWheatDelayMilliseconds = 120;
     private const int PriceToPublishDelayMilliseconds = 90;
 
     public static async Task<string[]> Devices(CancellationToken token)
@@ -64,6 +65,13 @@ internal static partial class Adb
         int delayMilliseconds = PriceToPublishDelayMilliseconds) =>
         SendInput(device, " shell \"" + CombineTaps(FormatTap("input", first), FormatTap("input", second),
             delayMilliseconds) + "\"", token);
+
+    public static Task TapWheatListing(string device, Point wheat, Point lower, Point publish, CancellationToken token) =>
+        SendInput(device, " shell \"" + WheatListingCommand("input", wheat, lower, publish) + "\"", token);
+
+    private static string WheatListingCommand(string input, Point wheat, Point lower, Point publish) =>
+        CombineTaps(CombineTaps(FormatTap(input, wheat), FormatTap(input, lower), SelectWheatDelayMilliseconds),
+            FormatTap(input, publish), PriceToPublishDelayMilliseconds);
 
     private static string CombineTaps(string first, string second, int delayMilliseconds) =>
         first + " && sleep " + (delayMilliseconds / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + " && " + second;
@@ -227,13 +235,12 @@ internal static partial class Adb
         {
             if (direct == null)
             {
-                await SendTaps(TapCommand(wheat) + " && sleep 0.12 && " + TapCommand(lower) +
-                    " && sleep 0.09 && " + TapCommand(publish), token).ConfigureAwait(false);
+                await SendTaps(WheatListingCommand(input, wheat, lower, publish), token).ConfigureAwait(false);
                 return;
             }
             await direct.Tap(wheat, phoneSize, token).ConfigureAwait(false);
-            await TapAfter(lower, phoneSize, 120, token).ConfigureAwait(false);
-            await TapAfter(publish, phoneSize, 90, token).ConfigureAwait(false);
+            await TapAfter(lower, phoneSize, SelectWheatDelayMilliseconds, token).ConfigureAwait(false);
+            await TapAfter(publish, phoneSize, PriceToPublishDelayMilliseconds, token).ConfigureAwait(false);
         }
 
         private async Task TapAfter(Point point, Size phoneSize, int milliseconds, CancellationToken token)

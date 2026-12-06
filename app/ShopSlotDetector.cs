@@ -42,13 +42,16 @@ internal static partial class ShopSlotDetector
     }
 
     public static bool CanTouch(ShopSlot slot, Size screen)
+        => IsTouchColumn(slot.Center.X, slot.Scale, screen.Width) &&
+            IsTouchRow(slot.Center.Y, slot.Scale, screen.Height);
+
+    private static bool IsTouchColumn(int center, double scale, int width) =>
+        Math.Abs(center - width / 2.0) <= Math.Min(width * .33, 162 * scale * 2.62);
+
+    private static bool IsTouchRow(int center, double scale, int height)
     {
-        var column = 162 * slot.Scale;
-        var row = 177 * slot.Scale;
-        var halfway = screen.Height * .52;
-        var distanceToRow = Math.Abs(Math.Abs(slot.Center.Y - halfway) - row / 2);
-        return Math.Abs(slot.Center.X - screen.Width / 2.0) <= Math.Min(screen.Width * .33, column * 2.62) &&
-            distanceToRow <= row * .22;
+        var row = 177 * scale;
+        return Math.Abs(Math.Abs(center - height * .52) - row / 2) <= row * .22;
     }
 
     public static bool HasCompleteGrid(ShopSlot[] slots, Size screen)
@@ -81,6 +84,14 @@ internal static partial class ShopSlotDetector
 
     public static ShopSlot[] FindInPreviousGrid(byte[] rgb, int width, int height, CancellationToken token,
         ShopSlot previousSlot) => FindSlots(rgb, width, height, token, previousSlot, usePreviousGrid: true);
+
+    public static ShopSlot[] FindCompleteSoldGrid(byte[] rgb, Size size, CancellationToken token)
+    {
+        var signs = FindMatches(SoldLabel, rgb, size.Width, size.Height, Array.Empty<ShopSlot>(), token,
+            independentSoldSearch: true, touchableOnly: true);
+        return HasCompleteGrid(signs, size)
+            ? signs.OrderBy(slot => slot.Center.Y).ThenBy(slot => slot.Center.X).ToArray() : null;
+    }
 
     public static ShopSlot FindListing(byte[] rgb, Size size, ShopSlot previousSlot, CancellationToken token) =>
         FindAtSlot(WheatIcon, rgb, size, previousSlot, token) ??
@@ -138,7 +149,7 @@ internal static partial class ShopSlotDetector
 
     private static ShopSlot[] FindMatches(Signature shape, byte[] rgb, int width, int height,
         ShopSlot[] anchors, CancellationToken token, bool independentSoldSearch = false, bool usePreviousGrid = false,
-        ShopSlot onlyNear = null)
+        ShopSlot onlyNear = null, bool touchableOnly = false)
     {
         var requireGrid = !independentSoldSearch && (usePreviousGrid ||
             shape.State == ShopSlotState.Sold || shape == EmptyLabelCompact);
@@ -181,6 +192,11 @@ internal static partial class ShopSlotDetector
             var centerY = h / 2 + scale * shape.CenterY;
             var columns = SearchPositions(width - w, centerX, compatible, horizontal: true, onlyNear, radius);
             var rows = SearchPositions(height - h, centerY, compatible, horizontal: false, onlyNear, radius);
+            if (touchableOnly)
+            {
+                columns = columns.Where(x => IsTouchColumn((int)Math.Round(x + centerX), scale, width)).ToArray();
+                rows = rows.Where(y => IsTouchRow((int)Math.Round(y + centerY), scale, height)).ToArray();
+            }
             foreach (var y in rows)
             foreach (var x in columns)
             {
