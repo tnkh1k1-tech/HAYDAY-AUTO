@@ -53,6 +53,14 @@ internal sealed class ShopSnapshot
 internal static class WheatSaleBatch
 {
     public const int TransitionChecks = 5;
+    public const int DefaultPace = 3;
+
+    public static int CollectToOpenDelay(int pace, bool fastUsb, bool retry)
+    {
+        if (!fastUsb) return retry ? 75 : Math.Max(30, (75 + pace - 1) / pace);
+        if (retry) return 115;
+        return pace == 3 ? 80 : pace == 2 ? 95 : 115;
+    }
 
     public static IReadOnlyList<int> ProbeTimes(int[] times, int attempts, int pace)
     {

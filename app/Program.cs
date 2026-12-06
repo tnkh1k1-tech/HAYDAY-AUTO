@@ -30,7 +30,6 @@ internal sealed class TapWindow : Form
     private static readonly int[] SaleFrameTimes = { 0, 25, 55, 95, 155, 260, 370, 500 };
     private static readonly int[] FastUsbSaleFrameTimes = { 0, 25, 55, 95 };
     private const int ShopReturnDelayMilliseconds = 180;
-    private const int CollectToOpenDelayMilliseconds = 115;
     private const int ScrcpyMissesBeforeAdb = 2;
     private const int ScrcpyRetryInterval = 5;
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
@@ -80,7 +79,7 @@ internal sealed class TapWindow : Form
         Minimum = 1, Maximum = 20, Value = 10, Width = 52, AccessibleName = "Số lượt bán lúa"
     };
     private readonly NumericUpDown salePace = new NumericUpDown {
-        Minimum = 1, Maximum = 3, Value = 1, Width = 44, AccessibleName = "Nhịp bán lúa"
+        Minimum = 1, Maximum = 3, Value = WheatSaleBatch.DefaultPace, Width = 44, AccessibleName = "Nhịp bán lúa"
     };
     private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
@@ -110,7 +109,7 @@ internal sealed class TapWindow : Form
     private Adb.TapSession saleTapSession;
     private bool triedSaleTapSession;
     private bool preferScrcpySaleTouch;
-    private int saleReadPace = 1;
+    private int saleReadPace = WheatSaleBatch.DefaultPace;
     private string saleRawCaptureDevice;
     private UsbCaptureMode usbCaptureMode;
     private long usbRawMilliseconds;
@@ -149,7 +148,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v91";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v92";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -885,7 +884,7 @@ internal sealed class TapWindow : Form
         selling = true;
         triedSaleTapSession = false;
         preferScrcpySaleTouch = preferScrcpyTouch;
-        saleReadPace = preferScrcpyTouch ? (int)salePace.Value : 1;
+        saleReadPace = (int)salePace.Value;
         triedSaleWindowBinding = false;
         fastSaleChecks = 0;
         saleFrameMisses = 0;
@@ -905,7 +904,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V91 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V92 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1325,7 +1324,7 @@ internal sealed class TapWindow : Form
             var retry = shop.PhoneSize == size ? shop.Slots.FirstOrDefault(item =>
                 (item.State == ShopSlotState.Empty || item.State == ShopSlotState.Sold) &&
                 ShopSlotDetector.IsSameSlot(item, slot)) : null;
-            if (retry != null) screen = await OpenSaleSlot(serial, retry, size, advanceAfterTap, token);
+            if (retry != null) screen = await OpenSaleSlot(serial, retry, size, advanceAfterTap, token, retry: true);
             if (screen.Panel == null)
                 throw new InvalidOperationException("Chưa mở được bảng giá của ô kế tiếp.");
             collect |= retry.State == ShopSlotState.Sold;
@@ -1345,24 +1344,24 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(WheatSalePanel Panel, Size Size)> OpenSaleSlot(string serial, ShopSlot slot, Size size,
-        bool expectNewPanel, CancellationToken token, bool retryFromFrame = false)
+        bool expectNewPanel, CancellationToken token, bool retryFromFrame = false, bool retry = false)
     {
         var fastUsb = expectNewPanel && saleRawCaptureDevice == serial;
-        var (captured, sentPair) = await TapSaleSlot(serial, slot, size, fastUsb, token);
+        var (captured, sentPair) = await TapSaleSlot(serial, slot, size, fastUsb, token, retry);
         async Task<bool> RetryOpening(Bitmap frame)
         {
             const int width = ShopSlotDetector.ScanWidth;
             var scan = new Size(width, ScanHeight(size, width));
-            var retry = await Task.Run(() =>
+            var observed = await Task.Run(() =>
             {
                 var rgb = ShopImageResampler.Resize(ReadBgra(frame, token), frame.Size, scan, token);
                 return ShopSlotDetector.FindSlotToReopen(rgb, scan, slot, token);
             }, token);
-            if (retry == null) return false;
-            saleLog?.Write(retry.State == ShopSlotState.Empty
+            if (observed == null) return false;
+            saleLog?.Write(observed.State == ShopSlotState.Empty
                 ? "Ảnh vừa đọc thấy ô đã trống · bấm mở bảng giá"
                 : "Ảnh vừa đọc thấy ô còn tiền · bấm thu tiền và mở bảng giá");
-            await TapSaleSlot(serial, retry, size, fastUsb, token);
+            await TapSaleSlot(serial, observed, size, fastUsb, token, retry: true);
             return true;
         }
         return await WaitForSalePanel(serial, size, token, captured, requireNewPanel: expectNewPanel,
@@ -1371,19 +1370,20 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(byte[] Captured, bool SentPair)> TapSaleSlot(string serial, ShopSlot slot, Size size,
-        bool fastUsb, CancellationToken token)
+        bool fastUsb, CancellationToken token, bool retry)
     {
         if (slot.State == ShopSlotState.Sold)
         {
             var width = ShopSlotDetector.ScanWidth;
             var point = ScanPointToPhone(slot.Center, size, new Size(width, ScanHeight(size, width)));
             var session = await GetSaleTapSession(serial, token);
-            if (session != null)
+            if (session != null || fastUsb)
             {
                 var clock = Stopwatch.StartNew();
-                var gap = fastUsb ? CollectToOpenDelayMilliseconds : Math.Max(30, (75 + saleReadPace - 1) / saleReadPace);
-                await session.Tap(point, size, token, twice: true, repeatDelayMilliseconds: gap);
-                saleLog?.Write("Gửi liền hai cú bấm · thu tiền và mở ô bán", clock);
+                var gap = WheatSaleBatch.CollectToOpenDelay(saleReadPace, fastUsb, retry);
+                if (session != null) await session.Tap(point, size, token, twice: true, repeatDelayMilliseconds: gap);
+                else await Adb.TapPair(serial, point, point, token, delayMilliseconds: gap);
+                saleLog?.Write("Thu tiền và mở ô bán · chờ " + gap + " ms giữa hai cú bấm", clock);
                 return (null, true);
             }
             await TapSalePoint(serial, point, size, token);
@@ -1484,17 +1484,15 @@ internal sealed class TapWindow : Form
             if (!captureAfter && saleRawCaptureDevice == serial)
             {
                 var session = await GetSaleTapSession(serial, token);
-                if (session != null)
-                {
-                    var scan = new Size(WheatSaleDetector.ScanWidth, ScanHeight(screen.Size, WheatSaleDetector.ScanWidth));
-                    var lower = ScanPointToPhone(screen.Panel.LowerPrice, screen.Size, scan);
-                    var publish = ScanPointToPhone(screen.Panel.Publish, screen.Size, scan);
-                    var clock = Stopwatch.StartNew();
-                    status.Text = prefix + "Đang đặt giá 1 xu và đưa ra bán…";
-                    await session.TapPair(lower, publish, screen.Size, token);
-                    saleLog?.Write("Gửi cùng lượt · chọn giá thấp nhất và đưa ra bán", clock);
-                    return null;
-                }
+                var scan = new Size(WheatSaleDetector.ScanWidth, ScanHeight(screen.Size, WheatSaleDetector.ScanWidth));
+                var lower = ScanPointToPhone(screen.Panel.LowerPrice, screen.Size, scan);
+                var publish = ScanPointToPhone(screen.Panel.Publish, screen.Size, scan);
+                var clock = Stopwatch.StartNew();
+                status.Text = prefix + "Đang đặt giá 1 xu và đưa ra bán…";
+                if (session != null) await session.TapPair(lower, publish, screen.Size, token);
+                else await Adb.TapPair(serial, lower, publish, token);
+                saleLog?.Write("Gửi cùng lượt · chọn giá thấp nhất và đưa ra bán", clock);
+                return null;
             }
             saleLog?.Write("Chọn giá thấp nhất");
             await TapSaleControl(serial, screen.Panel.LowerPrice, screen.Size, token);

@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 internal static partial class Adb
 {
     private static readonly Regex SerialPattern = new Regex(@"^[A-Za-z0-9_.:\-\[\]]+$", RegexOptions.CultureInvariant);
+    private const int PriceToPublishDelayMilliseconds = 90;
 
     public static async Task<string[]> Devices(CancellationToken token)
     {
@@ -58,6 +59,17 @@ internal static partial class Adb
         var command = string.Format(CultureInfo.InvariantCulture, " shell input tap {0} {1}", x, y);
         await SendInput(device, command, token);
     }
+
+    public static Task TapPair(string device, Point first, Point second, CancellationToken token,
+        int delayMilliseconds = PriceToPublishDelayMilliseconds) =>
+        SendInput(device, " shell \"" + CombineTaps(FormatTap("input", first), FormatTap("input", second),
+            delayMilliseconds) + "\"", token);
+
+    private static string CombineTaps(string first, string second, int delayMilliseconds) =>
+        first + " && sleep " + (delayMilliseconds / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + " && " + second;
+
+    private static string FormatTap(string input, Point point) => string.Format(CultureInfo.InvariantCulture,
+        "{0} tap {1} {2} >/dev/null 2>&1", input, point.X, point.Y);
 
     public static Task Swipe(string device, int fromX, int fromY, int toX, int toY, int milliseconds,
         CancellationToken token) =>
@@ -190,7 +202,8 @@ internal static partial class Adb
             if (direct == null)
             {
                 var command = TapCommand(point);
-                await SendTaps(twice ? command + " && " + command : command, token).ConfigureAwait(false);
+                await SendTaps(twice ? CombineTaps(command, command, repeatDelayMilliseconds) : command, token)
+                    .ConfigureAwait(false);
                 return;
             }
             await direct.Tap(point, phoneSize, token).ConfigureAwait(false);
@@ -202,11 +215,12 @@ internal static partial class Adb
         {
             if (direct == null)
             {
-                await SendTaps(TapCommand(first) + " && " + TapCommand(second), token).ConfigureAwait(false);
+                await SendTaps(CombineTaps(TapCommand(first), TapCommand(second), PriceToPublishDelayMilliseconds), token)
+                    .ConfigureAwait(false);
                 return;
             }
             await direct.Tap(first, phoneSize, token).ConfigureAwait(false);
-            await TapAfter(second, phoneSize, 90, token).ConfigureAwait(false);
+            await TapAfter(second, phoneSize, PriceToPublishDelayMilliseconds, token).ConfigureAwait(false);
         }
 
         public async Task TapWheatListing(Point wheat, Point lower, Point publish, Size phoneSize, CancellationToken token)
@@ -228,8 +242,7 @@ internal static partial class Adb
             await direct.Tap(point, phoneSize, token).ConfigureAwait(false);
         }
 
-        private string TapCommand(Point point) => string.Format(CultureInfo.InvariantCulture,
-            "{0} tap {1} {2} >/dev/null 2>&1", input, point.X, point.Y);
+        private string TapCommand(Point point) => FormatTap(input, point);
 
         private async Task SendTaps(string sequence, CancellationToken token)
         {
