@@ -45,26 +45,10 @@ internal static class FarmAutoTargets
 
     private static readonly double[] Scales = { 1, .9, 1.1, .8, 1.2, .7, 1.3, 1.4 };
 
-    public static Point? FindShop(FarmFrame frame, CancellationToken token, Point? hint = null, Point? lastTap = null)
+    public static Point? FindShop(FarmFrame frame, CancellationToken token, Rectangle? region = null)
     {
-        Point? FindIn(Rectangle area)
-        {
-            var awning = Find(frame, area, ShopAwning, 17, token);
-            if (awning.HasValue && (!lastTap.HasValue || Math.Abs(awning.Value.X - lastTap.Value.X) > 8 ||
-                Math.Abs(awning.Value.Y - lastTap.Value.Y) > 8))
-                return awning;
-            return Find(frame, area, ShopChest, 21, token) ?? awning;
-        }
-
-        if (hint.HasValue)
-        {
-            var point = hint.Value;
-            var nearby = Rectangle.FromLTRB(point.X - 55, point.Y - 45, point.X + 56, point.Y + 46);
-            var local = FindIn(Rectangle.Intersect(frame.Bounds, nearby));
-            if (local.HasValue) return local;
-        }
-
-        return FindIn(Rectangle.FromLTRB(0, frame.Size.Height * 46 / 100, frame.Size.Width, frame.Size.Height));
+        var area = region ?? Rectangle.FromLTRB(0, frame.Size.Height * 46 / 100, frame.Size.Width, frame.Size.Height);
+        return Find(frame, area, ShopAwning, 17, token) ?? Find(frame, area, ShopChest, 21, token);
     }
 
     public static Point? FindSickle(FarmFrame before, FarmFrame picker, Rectangle search, CancellationToken token)

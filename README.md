@@ -6,7 +6,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 
 1. Tại thư mục repo, chạy `dotnet run --project .\app\HayDay-Adb-Test.csproj`. Nếu dùng Visual Studio 2022, mở `HayDay-Adb-Test.sln` rồi bấm F5.
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
-3. Kiểm tra `adb devices -l` và kết nối scrcpy với điện thoại.
+3. Kết nối scrcpy với điện thoại. Khi cần dùng tool, bấm **Tìm điện thoại** để bắt đầu dò ADB.
 
 Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
@@ -53,7 +53,9 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 
 ## Bot cào · trồng · bán
 
-Mở khung có ruộng lúa chín và quầy mái đỏ trang trí bóng xanh trong cửa sổ scrcpy ngang, rồi bấm **Bot cào · trồng · bán**. Bot tự tìm lưỡi liềm, hạt lúa mì và quầy. Sau khi cào, gieo lại và xác nhận mạ, bot mở quầy để bán **10 lúa · 1 xu** theo **Số lượt** đã chọn.
+Mở khung có ruộng lúa chín trong cửa sổ scrcpy ngang. Bấm **Cào · gieo** để bot dừng sau khi xác nhận mạ và kiểm tra đất còn trống.
+
+Để bán tiếp, đưa quầy của anh vào cùng khung hình ngay từ đầu rồi dùng **Bot cào · trồng · bán**. Sau khi gieo, tool chỉ bấm mở quầy khi đối chiếu được quầy gần vị trí trên ảnh đầu lượt. Nếu chưa xác nhận được, anh có thể mở quầy bằng tay và bấm nút bán.
 
 Để thử cào hai dải ruộng cùng lúc, bật **Thử cào 2 ngón** trước khi bấm **Bot cào · trồng · bán**. Bot thử hai ngón một lần trên cụm đủ rộng và cào bù bằng một ngón. Nếu lượt thử làm đổi mức zoom, đưa ruộng về góc cũ rồi tắt tùy chọn trước khi chạy lại.
 

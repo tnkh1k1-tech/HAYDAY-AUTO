@@ -57,6 +57,7 @@ internal sealed class TapWindow : Form
     private readonly Button sellWheat = ButtonFor("Bán 10 lúa · 1 xu");
     private readonly Button fillShop = ButtonFor("Bán đến khi đầy");
     private readonly Button harvestWheat = ButtonFor("Cào lúa");
+    private readonly Button harvestAndPlant = ButtonFor("Cào · gieo");
     private readonly Button harvestAndSell = ButtonFor("Bot cào · trồng · bán");
     private readonly CheckBox harvestTwoFingers = new CheckBox {
         Text = "Thử cào 2 ngón", AutoSize = true, Margin = new Padding(6, 6, 3, 3)
@@ -84,7 +85,7 @@ internal sealed class TapWindow : Form
     private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 55, Padding = new Padding(10, 8, 10, 0),
-        Text = "Đang tìm điện thoại qua ADB…", AutoEllipsis = true };
+        Text = "Bấm Tìm điện thoại khi cần dùng tool.", AutoEllipsis = true };
     private readonly ToolTip saleDetails = new ToolTip { AutoPopDelay = 15000 };
     private readonly Label recordingStatus = new Label { Dock = DockStyle.Top, Height = 30,
         Padding = new Padding(10, 4, 10, 0), Visible = false, ForeColor = Color.Firebrick };
@@ -148,7 +149,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v87";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v88";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -173,7 +174,7 @@ internal sealed class TapWindow : Form
         wheatControls.Controls.AddRange(new Control[] {
             new Label { AutoSize = true, Margin = new Padding(3, 7, 0, 0), Text = "Số lượt" }, saleRepeats, sellWheat
         });
-        sales.Controls.AddRange(new Control[] { wheatControls, fillShop, harvestWheat, harvestAndSell, stop });
+        sales.Controls.AddRange(new Control[] { wheatControls, fillShop, harvestWheat, harvestAndPlant, harvestAndSell, stop });
 
         var tools = new FlowLayoutPanel {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -218,15 +219,13 @@ internal sealed class TapWindow : Form
             preview.Invalidate();
         };
 
-        Shown += async (sender, args) => {
+        Shown += (sender, args) => {
             var restored = RestoreRecording();
             delay.ValueChanged += (source, change) => RecordingChanged();
             toggleRecordingInstalled = ScrcpyWindow.StartRecordingHotKey(Handle);
             if (!toggleRecordingInstalled)
                 hint.Text = "Ctrl + Alt + R đang bận. Dùng nút Bật ghi và Tắt ghi trong cửa sổ tool.";
-            await Run(Detect);
-            if (!closing && restored != null)
-                status.Text = restored + " " + status.Text;
+            if (restored != null) status.Text = restored + " " + status.Text;
         };
         detect.Click += async (sender, args) => await Run(Detect);
         direct.CheckedChanged += async (sender, args) => await ChangeDirectRecording();
@@ -250,8 +249,10 @@ internal sealed class TapWindow : Form
         chooseSickle.Click += async (sender, args) => await Run(token => CaptureBotTemplate("sickle", "lưỡi liềm", token));
         chooseWheatSeed.Click += async (sender, args) => await Run(token => CaptureBotTemplate("wheat-seed", "hạt lúa mì trong bảng gieo", token));
         chooseFarmShop.Click += async (sender, args) => await Run(token => CaptureBotTemplate("farm-shop", "quầy của anh", token));
-        harvestAndSell.Click += async (sender, args) => await Run(token => RunSale("Bot cào · trồng · bán", HarvestAndSell, token,
-            focusScrcpy: false, preferScrcpyTouch: false));
+        harvestAndPlant.Click += async (sender, args) => await Run(token => RunSale("Cào · gieo",
+            ct => RunFarm(ct, sellAfterPlanting: false), token, focusScrcpy: false, preferScrcpyTouch: false));
+        harvestAndSell.Click += async (sender, args) => await Run(token => RunSale("Bot cào · trồng · bán",
+            ct => RunFarm(ct, sellAfterPlanting: true), token, focusScrcpy: false, preferScrcpyTouch: false));
         clear.Click += (sender, args) => ResetSteps();
         remove.Click += (sender, args) => {
             if (list.SelectedIndex < 0) return;
@@ -894,7 +895,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V87 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V88 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -929,7 +930,7 @@ internal sealed class TapWindow : Form
         }
         catch (Exception error)
         {
-            saleLog?.Write("Dừng ở bước đang chạy · " + error.GetType().Name);
+            saleLog?.Write("Dừng ở bước đang chạy · " + error.GetType().Name + " · " + error.Message);
             throw;
         }
         finally
@@ -1949,19 +1950,19 @@ internal sealed class TapWindow : Form
         return new FarmFrame(new Size(FarmVision.Width, height), ReadRgb(frame, FarmVision.Width, height, token));
     }
 
-    private async Task HarvestAndSell(CancellationToken token)
+    private async Task RunFarm(CancellationToken token, bool sellAfterPlanting)
     {
         status.Text = "Bot đang mở điều khiển cảm ứng trực tiếp…";
         var touch = await Adb.TouchSession.Open(Device, token);
-        try { await HarvestAndSell(touch, token); }
+        try { await RunFarm(touch, token, sellAfterPlanting); }
         finally { await touch.Close(); }
     }
 
-    private async Task HarvestAndSell(Adb.TouchSession touch, CancellationToken token)
+    private async Task RunFarm(Adb.TouchSession touch, CancellationToken token, bool sellAfterPlanting)
     {
         var sickle = LoadBotTemplate("sickle", token);
         var seed = LoadBotTemplate("wheat-seed", token);
-        var shop = LoadBotTemplate("farm-shop", token);
+        var shop = sellAfterPlanting ? LoadBotTemplate("farm-shop", token) : null;
         var serial = Device;
         var lotLimit = (int)saleRepeats.Value;
         status.Text = "Bot đang đọc hình ruộng…";
@@ -1973,6 +1974,9 @@ internal sealed class TapWindow : Form
         var cameraOffset = Point.Empty;
         var tryTwoFingers = harvestTwoFingers.Checked;
         var harvestResult = "";
+        var shopAnchor = sellAfterPlanting ? await LocateFarmShop(current, shop, token) : null;
+        if (sellAfterPlanting)
+            saleLog?.Write(shopAnchor.HasValue ? "Đã lưu vị trí quầy trên ảnh đầu lượt" : "Chưa xác định được vị trí quầy trên ảnh đầu lượt");
         var plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
         for (var pass = 0; ; pass++)
         {
@@ -2125,15 +2129,26 @@ internal sealed class TapWindow : Form
         current = await ReplantWheat(serial, touch, start.PhoneSize, start.Frame, current, cameraOffset, fieldsInStart, seed, token);
         var restored = await RestoreFarmView(serial, start.PhoneSize, start.Frame, current, fieldsInStart, null, token);
         var farmMessage = FarmViewAlignment.IsAtAnchor(restored.Offset) ? "" : " Camera chưa về đúng mốc ban đầu.";
-        var hint = await Task.Run(() => FarmAutoTargets.FindShop(restored.Frame, token), token);
-        status.Text = "Đã gieo lại lúa. Bot đang tìm quầy…";
-        var view = await OpenFarmShop(serial, start.PhoneSize, restored.Frame, shop, hint, token);
-        if (view != null) await SellWheat(lotLimit, token, view);
-        if (!closing)
+        if (tryTwoFingers) harvestResult = "Ruộng chưa đủ rộng để thử hai ngón. ";
+        if (!sellAfterPlanting)
         {
-            if (tryTwoFingers) harvestResult = "Ruộng chưa đủ rộng để thử hai ngón. ";
-            status.Text = harvestResult + (view != null ? "Đã gieo lại lúa. " : "") + status.Text + farmMessage;
+            status.Text = harvestResult + "Đã xác nhận gieo lúa trên phần ruộng vừa kiểm tra." + farmMessage;
+            return;
         }
+
+        ShopSnapshot view = null;
+        if (shopAnchor.HasValue && restored.Offset.HasValue)
+        {
+            status.Text = "Đã gieo lại lúa. Bot đang đối chiếu vị trí quầy…";
+            var expected = FarmViewAlignment.Move(shopAnchor.Value, restored.Offset.Value);
+            view = await OpenFarmShop(serial, start.PhoneSize, restored.Frame, shop, expected, token);
+        }
+
+        if (view != null) await SellWheat(lotLimit, token, view);
+        else saleLog?.Write("Đã gieo lúa · chưa xác nhận quầy bán theo mốc đầu lượt");
+        if (!closing)
+            status.Text = harvestResult + "Đã gieo lại lúa. " + (view != null ? status.Text :
+                "Chưa xác nhận quầy theo mốc đầu lượt. Mở quầy của anh rồi bấm nút bán.") + farmMessage;
     }
 
     private static Task<Point?> FindFarmOffset(FarmFrame before, FarmFrame after, Rectangle[] areas, CancellationToken token,
@@ -2202,48 +2217,36 @@ internal sealed class TapWindow : Form
         return (current, offset);
     }
 
+    private static Task<Point?> LocateFarmShop(FarmFrame frame, FarmFrame template, CancellationToken token,
+        Rectangle? region = null) =>
+        Task.Run(() => template == null
+            ? FarmAutoTargets.FindShop(frame, token, region)
+            : FarmVision.FindTemplate(frame, template, region ?? frame.Bounds, token), token);
+
     private async Task<ShopSnapshot> OpenFarmShop(string serial, Size phone, FarmFrame current,
-        FarmFrame template, Point? hint, CancellationToken token)
+        FarmFrame template, Point expected, CancellationToken token)
     {
-        Point? lastTap = null;
-        for (var attempt = 0; attempt < 3; attempt++)
+        if (!current.Bounds.Contains(expected)) return null;
+        var area = Rectangle.Intersect(current.Bounds, new Rectangle(expected.X - 14, expected.Y - 14, 29, 29));
+        var target = await LocateFarmShop(current, template, token, area);
+        if (!target.HasValue) return null;
+
+        var point = ScanPointToPhone(target.Value, phone, current.Size);
+        saleLog?.Write("Đã đối chiếu quầy gần mốc đầu lượt · " + point.X + ", " + point.Y);
+        await TapSalePoint(serial, point, phone, token);
+        var fast = await TryReadSaleScreen(phone,
+            frame => Task.Run(() => ReadShopSlots(frame, null, false, ShopSlotState.Sold, token, phoneSize: phone), token),
+            view => view.Slots.Length >= 3, token, frameTimes: FarmShopOpenFrameTimes);
+        if (fast != null) return fast;
+
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            var target = await Task.Run(() => FarmAutoTargets.FindShop(current, token, hint, lastTap) ??
-                (template == null ? (Point?)null : FarmVision.FindTemplate(current, template, current.Bounds, token)), token);
-            if (target.HasValue)
-            {
-                lastTap = hint = target;
-                var point = ScanPointToPhone(target.Value, phone, current.Size);
-                saleLog?.Write("Nhận diện quầy trên ảnh hiện tại · lượt " + (attempt + 1) + " · " + point.X + ", " + point.Y);
-                await TapSalePoint(serial, point, phone, token);
-                var fast = await TryReadSaleScreen(phone,
-                    frame => Task.Run(() => ReadShopSlots(frame, null, false, ShopSlotState.Sold, token, phoneSize: phone), token),
-                    view => view.Slots.Length >= 3, token, frameTimes: FarmShopOpenFrameTimes);
-                if (fast != null) return fast;
-            }
-            else
-            {
-                saleLog?.Write("Chưa nhận diện được quầy trên ảnh hiện tại · lượt " + (attempt + 1));
-                if (attempt == 2) break;
-                await Task.Delay(170, token);
-            }
-
-            using (var frame = await CaptureBitmap(serial, token))
-            {
-                if (frame.Size != phone)
-                    throw new InvalidOperationException("Màn hình đã đổi hướng hoặc kích thước trong lúc mở quầy.");
-                if (lastTap.HasValue)
-                {
-                    var view = await Task.Run(() => ReadShopSlots(frame, null, false, ShopSlotState.Sold, token), token);
-                    if (view.Slots.Length >= 3) return view;
-                }
-                if (attempt < 2) current = await Task.Run(() => ReadFarmFrame(frame, token), token);
-            }
+            await Task.Delay(attempt == 0 ? 120 : 240, token);
+            var view = await ScanShop(serial, null, token, searchingFor: ShopSlotState.Sold);
+            if (view.PhoneSize != phone)
+                throw new InvalidOperationException("Màn hình đã đổi hướng hoặc kích thước trong lúc mở quầy.");
+            if (view.Slots.Length >= 3) return view;
         }
-
-        status.Text = lastTap.HasValue
-            ? "Đã gieo lại lúa. Bot đã tìm được quầy nhưng chưa thấy các ô bán sau khi bấm."
-            : "Đã gieo lại lúa. Bot chưa nhận diện được quầy trong khung hình hiện tại.";
         return null;
     }
 
@@ -2253,6 +2256,8 @@ internal sealed class TapWindow : Form
         status.Text = "Bot đang chờ camera ruộng đứng yên để gieo lại…";
         var (empty, fieldOffset) = await WaitForFarmToSettle(serial, phone, harvestedFrame, cameraOffset, harvested, token);
         (empty, fieldOffset) = await RestoreFarmView(serial, phone, ripe, empty, harvested, fieldOffset, token);
+        if (harvested.Length > 0 && !fieldOffset.HasValue)
+            throw new InvalidOperationException("Bot chưa xác nhận lại mốc ruộng vừa cào. Đưa ruộng về khung rồi chạy lại.");
         if (fieldOffset.HasValue && !fieldOffset.Value.IsEmpty)
             saleLog?.Write("Đã căn ruộng sau khi cào · lệch " + fieldOffset.Value.X + ", " + fieldOffset.Value.Y);
         var plan = await Task.Run(() =>
@@ -2332,12 +2337,15 @@ internal sealed class TapWindow : Form
                 }
                 var aligned = FarmViewAlignment.MoveFrame(planted, new Point(-shift.Value.X, -shift.Value.Y));
                 firstPlotVerified |= FarmPlantingVision.IsSprouted(empty, aligned, firstInReference);
-                if (!firstPlotVerified && attempt < 4) continue;
+                if (!firstPlotVerified)
+                {
+                    if (attempt == 4)
+                        throw new InvalidOperationException("Bot chưa xác nhận được mạ ở ô gieo đầu tiên, nên dừng trước khi gieo bù.");
+                    continue;
+                }
                 var remaining = await Task.Run(() => FarmPlantingVision.PlanRemaining(aligned, verification, token), token);
                 if (remaining == null)
                 {
-                    if (!firstPlotVerified)
-                        throw new InvalidOperationException("Bot chưa xác nhận được mạ tại ô vừa chọn để bắt đầu gieo.");
                     saleLog?.Write("Đã xác nhận mạ ở ô đầu và dò lại vùng đất đã gieo");
                     return planted;
                 }
@@ -2665,7 +2673,8 @@ internal sealed class TapWindow : Form
         saveFile.Enabled = openFile.Enabled && steps.Count > 0;
         saveSalePreset.Enabled = saveFile.Enabled;
         saveHarvestPreset.Enabled = saveFile.Enabled && steps.Any(step => step.IsDrag);
-        harvestWheat.Enabled = runSalePreset.Enabled = harvestAndSell.Enabled = chooseSickle.Enabled = chooseWheatSeed.Enabled = chooseFarmShop.Enabled =
+        harvestWheat.Enabled = runSalePreset.Enabled = harvestAndPlant.Enabled = harvestAndSell.Enabled =
+            chooseSickle.Enabled = chooseWheatSeed.Enabled = chooseFarmShop.Enabled =
             ready && mouseCapture == null;
         harvestTwoFingers.Enabled = harvestAndSell.Enabled;
         scanShop.Enabled = openEmptySlot.Enabled = ready;
