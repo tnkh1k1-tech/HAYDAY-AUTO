@@ -84,7 +84,7 @@ internal sealed class TapWindow : Form
     private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Panel preview = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 30, 39) };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 55, Padding = new Padding(10, 8, 10, 0),
-        Text = "Bấm Tìm điện thoại khi cần dùng tool.", AutoEllipsis = true };
+        Text = "Đang tìm điện thoại qua ADB…", AutoEllipsis = true };
     private readonly ToolTip saleDetails = new ToolTip { AutoPopDelay = 15000 };
     private readonly Label recordingStatus = new Label { Dock = DockStyle.Top, Height = 30,
         Padding = new Padding(10, 4, 10, 0), Visible = false, ForeColor = Color.Firebrick };
@@ -148,7 +148,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v92";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v93";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -218,13 +218,14 @@ internal sealed class TapWindow : Form
             preview.Invalidate();
         };
 
-        Shown += (sender, args) => {
+        Shown += async (sender, args) => {
             var restored = RestoreRecording();
             delay.ValueChanged += (source, change) => RecordingChanged();
             toggleRecordingInstalled = ScrcpyWindow.StartRecordingHotKey(Handle);
             if (!toggleRecordingInstalled)
                 hint.Text = "Ctrl + Alt + R đang bận. Dùng nút Bật ghi và Tắt ghi trong cửa sổ tool.";
-            if (restored != null) status.Text = restored + " " + status.Text;
+            await Run(Detect);
+            if (!closing && restored != null) status.Text = restored + " " + status.Text;
         };
         detect.Click += async (sender, args) => await Run(Detect);
         direct.CheckedChanged += async (sender, args) => await ChangeDirectRecording();
@@ -498,6 +499,7 @@ internal sealed class TapWindow : Form
 
     private async Task Detect(CancellationToken token)
     {
+        const string noDevice = "Chưa thấy điện thoại qua ADB. Kết nối điện thoại rồi bấm Tìm điện thoại.";
         status.Text = "Đang kiểm tra ADB…";
         var available = await Adb.Devices(token);
         if (closing) return;
@@ -505,13 +507,13 @@ internal sealed class TapWindow : Form
         {
             status.Text = Device != null ? "ADB đã nhận điện thoại " + Device + "."
                 : available.Length > 0 ? "Chọn điện thoại đang dùng với scrcpy."
-                : "Chưa thấy điện thoại. Kết nối scrcpy hoặc ADB qua Wi-Fi trước.";
+                : noDevice;
             return;
         }
         devices.Items.Clear();
         devices.Items.AddRange(available);
         if (available.Length == 1) devices.SelectedIndex = 0;
-        else status.Text = available.Length == 0 ? "Chưa thấy điện thoại. Kết nối scrcpy hoặc ADB qua Wi-Fi trước."
+        else status.Text = available.Length == 0 ? noDevice
             : "Chọn điện thoại đang dùng với scrcpy.";
     }
 
@@ -904,7 +906,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V92 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V93 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {

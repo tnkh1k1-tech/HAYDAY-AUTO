@@ -6,7 +6,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 
 1. Tại thư mục repo, chạy `dotnet run --project .\app\HayDay-Adb-Test.csproj`. Nếu dùng Visual Studio 2022, mở `HayDay-Adb-Test.sln` rồi bấm F5.
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
-3. Kết nối scrcpy với điện thoại. Khi cần dùng tool, bấm **Tìm điện thoại** để bắt đầu dò ADB.
+3. Kết nối scrcpy với điện thoại. Tool tự dò ADB một lần khi mở và tự chọn nếu chỉ thấy một thiết bị. Nếu cắm hoặc đổi điện thoại sau khi mở, bấm **Tìm điện thoại** để dò lại.
 
 Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
