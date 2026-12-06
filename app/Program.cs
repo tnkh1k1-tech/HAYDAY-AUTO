@@ -31,6 +31,7 @@ internal sealed class TapWindow : Form
     private static readonly int[] FastUsbSaleFrameTimes = { 0, 25, 55, 95 };
     private static readonly int[] FastUsbOpenFrameTimes = { 0, 40, 85, 125, 165 };
     private const int ShopReturnDelayMilliseconds = 180;
+    private const int HarvestTouchStepMilliseconds = 12;
     private const int ScrcpyMissesBeforeAdb = 2;
     private const int ScrcpyRetryInterval = 5;
     private static readonly int[] AdjustmentFrameTimes = { 0, 40, 95, 160, 240, 340, 480 };
@@ -146,7 +147,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v97";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v98";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -893,7 +894,7 @@ internal sealed class TapWindow : Form
         try
         {
             var pace = logFile == "sale-latest.log" ? " · nhịp bán ×" + saleReadPace : "";
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V97 · " + name + pace, logFile);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V98 · " + name + pace, logFile);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -2060,13 +2061,14 @@ internal sealed class TapWindow : Form
         {
             var left = ToPhone(FarmVision.InterpolateSweep(new Point(tool.Value.X - 1, tool.Value.Y), dual.Value.Left));
             var right = ToPhone(FarmVision.InterpolateSweep(new Point(tool.Value.X + 1, tool.Value.Y), dual.Value.Right));
-            await touch.DragTwo(left, right, (Math.Max(left.Length, right.Length) - 1) * 16, phone, token);
+            var duration = (Math.Max(left.Length, right.Length) - 1) * HarvestTouchStepMilliseconds;
+            await touch.DragTwo(left, right, duration, phone, token);
             saleLog?.Write("Đã kéo cào một lượt bằng hai ngón", clock);
         }
         else
         {
             var path = ToPhone(FarmVision.InterpolateSweep(tool.Value, corners));
-            await touch.Drag(new RecordedStep(path, (path.Length - 1) * 16), phone, token);
+            await touch.Drag(new RecordedStep(path, (path.Length - 1) * HarvestTouchStepMilliseconds), phone, token);
             saleLog?.Write("Đã kéo cào một lượt · " + path.Length + " điểm kéo", clock);
         }
 
