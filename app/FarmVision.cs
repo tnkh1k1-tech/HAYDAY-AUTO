@@ -38,7 +38,8 @@ internal static class FarmVision
     public const int Width = 512;
     private const int SweepStep = 8;
 
-    public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token, Rectangle[] checkedFields = null)
+    public static FarmHarvestPlan PlanHarvest(FarmFrame frame, CancellationToken token, Rectangle[] checkedFields = null,
+        bool combinePatches = false)
     {
         var width = frame.Size.Width;
         var height = frame.Size.Height;
@@ -54,6 +55,7 @@ internal static class FarmVision
         }
 
         var queue = new int[mask.Length];
+        var patches = combinePatches ? new List<FarmHarvestPlan>() : null;
         FarmHarvestPlan largestSweep = null;
         var largestCount = 0;
         for (var y = scan.Top; y < scan.Bottom; y++)
@@ -82,7 +84,7 @@ internal static class FarmVision
             }
 
             var box = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
-            if (count <= largestCount) continue;
+            if (patches == null && count <= largestCount) continue;
             var broad = count >= width * height / 20 && box.Width >= width / 5 && box.Height >= height / 5 &&
                 count >= box.Width * box.Height * .45;
             var plausibleShape = count >= 650 || (box.Width < width / 4 && box.Height < height / 3 &&
@@ -98,10 +100,21 @@ internal static class FarmVision
             if (!broad && !compact && !cleanup) continue;
             var sweep = PlanSweep(frame, box, queue, count, broad, cleanup);
             if (sweep == null) continue;
-            largestSweep = sweep;
-            largestCount = count;
+            patches?.Add(sweep);
+            if (count > largestCount)
+            {
+                largestSweep = sweep;
+                largestCount = count;
+            }
         }
-        return largestSweep;
+        if (patches == null || largestSweep == null) return largestSweep;
+
+        // Keep the rows of each patch together so one continuous stroke can finish it before moving on.
+        var start = largestSweep.Start;
+        var ordered = patches.OrderBy(patch => Math.Abs(patch.Start.X - start.X) +
+            Math.Abs(patch.Start.Y - start.Y)).ToArray();
+        return new FarmHarvestPlan(ordered.SelectMany(patch => patch.Areas).ToArray(), start,
+            ordered.SelectMany(patch => patch.Rows).ToArray(), isCleanup: true);
     }
 
     private static bool InCheckedField(Rectangle crop, Rectangle[] checkedFields)

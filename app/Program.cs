@@ -149,7 +149,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v89";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v90";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -895,7 +895,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V89 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V90 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -1973,6 +1973,7 @@ internal sealed class TapWindow : Form
         var harvested = new List<Rectangle>();
         var cameraOffset = Point.Empty;
         var tryTwoFingers = harvestTwoFingers.Checked;
+        var cleanupAttempted = false;
         var harvestResult = "";
         var shopAnchor = sellAfterPlanting ? await LocateFarmShop(current, shop, token) : null;
         if (sellAfterPlanting)
@@ -1986,7 +1987,7 @@ internal sealed class TapWindow : Form
                 status.Text = "Bot chưa thấy cụm lúa chín hoặc đất trống đủ rõ trong khung ruộng.";
                 return;
             }
-            plan = await Task.Run(() => FarmVision.PlanHarvest(current, token, bare.Areas), token);
+            plan = await Task.Run(() => FarmVision.PlanHarvest(current, token, bare.Areas, combinePatches: true), token);
         }
         for (var pass = 0; ; pass++)
         {
@@ -2004,19 +2005,21 @@ internal sealed class TapWindow : Form
                 current = restoredView.Frame;
                 cameraOffset = restoredView.Offset.Value;
                 var checkedFields = FarmViewAlignment.MoveAreas(harvestedAreas, cameraOffset, current.Bounds);
-                plan = await Task.Run(() => FarmVision.PlanHarvest(current, token, checkedFields), token);
+                plan = await Task.Run(() => FarmVision.PlanHarvest(current, token, checkedFields, combinePatches: true), token);
                 if (plan == null && !FarmViewAlignment.IsAtAnchor(cameraOffset))
                     throw new InvalidOperationException("Bot chưa đưa được các mép ruộng vào khung để kiểm tra lúa còn sót.");
                 if (plan == null)
                     saleLog?.Write("Đã quét lại các mép ruộng ở mốc đầu lượt trước khi chuyển sang gieo");
             }
             if (plan == null) break;
-            if (pass >= 12)
-                throw new InvalidOperationException("Bot vẫn thấy lúa chín sau các lượt cào bù, nên chưa chuyển sang gieo.");
+            if (plan.IsCleanup && cleanupAttempted)
+                throw new InvalidOperationException("Vẫn thấy lúa chín sau một lượt cào bù. Bot dừng trước khi gieo.");
+            cleanupAttempted |= plan.IsCleanup;
 
             var fields = plan.Areas;
             var toTap = ScanPointToPhone(plan.Start, start.PhoneSize, current.Size);
-            status.Text = pass == 0 ? "Bot đang tìm lưỡi liềm ở cụm lúa chín…" : "Bot đang cào bù lúa chín còn sót…";
+            status.Text = plan.IsCleanup ? "Bot đang gom lúa còn sót vào một lượt cào bù…" :
+                "Bot đang tìm lưỡi liềm ở cụm lúa chín…";
             await Adb.Tap(serial, toTap.X, toTap.Y, token);
 
             Point? tool = null;
@@ -2075,7 +2078,7 @@ internal sealed class TapWindow : Form
                 if (corners.Length == 0)
                     throw new InvalidOperationException("Cụm lúa còn sót đã dịch ra khỏi khung khi mở lưỡi liềm.");
                 var path = ToPhone(FarmVision.InterpolateSweep(tool.Value, corners));
-                saleLog?.Write((plan.IsCleanup ? "Cào bù dải lúa còn sót" : "Cào lúa") + " · lượt " + (pass + 1) +
+                saleLog?.Write((plan.IsCleanup ? "Cào bù một lượt · " + fields.Length + " vùng" : "Cào lúa") + " · lượt " + (pass + 1) +
                     " · " + path.Length + " điểm kéo");
                 await touch.Drag(new RecordedStep(path, (path.Length - 1) * 16), start.PhoneSize, token);
             }
@@ -2095,8 +2098,8 @@ internal sealed class TapWindow : Form
                 var back = new Point(-offset.Value.X, -offset.Value.Y);
                 var commonView = FarmViewAlignment.VisibleInReference(after.Frame.Bounds, offset.Value);
                 var aligned = FarmViewAlignment.MoveFrame(after.Frame, back);
-                var visibleCrop = Rectangle.Intersect(fields[0], commonView);
-                if (!FarmVision.WasHarvested(current, aligned, visibleCrop, plan.IsCleanup)) continue;
+                if (!fields.Any(field => FarmVision.WasHarvested(current, aligned,
+                    Rectangle.Intersect(field, commonView), plan.IsCleanup))) continue;
                 if (dual.HasValue)
                 {
                     var center = FarmVision.Center(fields[0]).X;
@@ -2120,18 +2123,21 @@ internal sealed class TapWindow : Form
                 if (!FarmViewAlignment.IsAtAnchor(offset))
                     throw new InvalidOperationException("Cào hai ngón làm đổi khung ruộng. Đưa ruộng về góc cũ rồi bỏ chọn Thử cào 2 ngón để chạy lại.");
 
-                plan = await Task.Run(() => FarmVision.PlanHarvest(recovered, token), token);
+                var visibleFields = FarmViewAlignment.MoveAreas(fields, offset.Value, recovered.Bounds);
+                plan = await Task.Run(() => FarmVision.PlanHarvest(recovered, token, visibleFields, combinePatches: true), token);
                 if (plan == null)
                     throw new InvalidOperationException("Bot chưa xác nhận được lúa đã cào sau lượt thử hai ngón.");
 
+                harvested.AddRange(FarmViewAlignment.MoveAreas(fields,
+                    new Point(-cameraOffset.X, -cameraOffset.Y), start.Frame.Bounds));
                 current = recovered;
                 cameraOffset = FarmViewAlignment.Move(cameraOffset, offset.Value);
                 harvestResult = "Đã chuyển sang cào một ngón. ";
-                saleLog?.Write("Không xác nhận được lượt hai ngón · đã tìm lại ruộng · cào lại bằng một ngón");
+                saleLog?.Write("Không xác nhận được lượt hai ngón · cào bù một lượt bằng một ngón");
                 continue;
             }
             if (!verified) throw new InvalidOperationException("Bot chưa xác nhận được cụm lúa đã cào, nên chưa chuyển sang gieo.");
-            plan = await Task.Run(() => FarmVision.PlanHarvest(current, token), token);
+            plan = null;
         }
         var fieldsInStart = harvested.ToArray();
         current = await ReplantWheat(serial, touch, start.PhoneSize, start.Frame, current, cameraOffset, fieldsInStart, seed, token);
