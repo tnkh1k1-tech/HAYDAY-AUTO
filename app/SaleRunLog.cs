@@ -11,12 +11,12 @@ internal sealed class SaleRunLog : IDisposable
 
     private SaleRunLog(StreamWriter writer) => this.writer = writer;
 
-    public static SaleRunLog TryStart(string folder, string action)
+    public static SaleRunLog TryStart(string folder, string action, string logFile = "sale-latest.log")
     {
         try
         {
             Directory.CreateDirectory(folder);
-            var stream = new FileStream(Path.Combine(folder, "sale-latest.log"), FileMode.Create,
+            var stream = new FileStream(Path.Combine(folder, logFile), FileMode.Create,
                 FileAccess.Write, FileShare.ReadWrite);
             var log = new SaleRunLog(new StreamWriter(stream, new UTF8Encoding(false)));
             log.Write("Bắt đầu " + action + " · " + DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture));

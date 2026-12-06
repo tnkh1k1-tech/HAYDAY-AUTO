@@ -8,7 +8,7 @@ Công cụ Windows ghi bấm và kéo chuột trong scrcpy rồi phát lại cá
 2. Nếu build báo thiếu .NET Framework 4.8, cài bản 4.8 Developer Pack.
 3. Kết nối scrcpy với điện thoại. Tool tự dò ADB một lần khi mở và tự chọn nếu chỉ thấy một thiết bị. Nếu cắm hoặc đổi điện thoại sau khi mở, bấm **Tìm điện thoại** để dò lại.
 
-Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
+Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, **Bán 10 lúa · 1 xu**, **Bán đến khi đầy**, **Cào lúa**, **Gieo lúa** và **Dừng**. Bấm **Công cụ** để mở quét quầy, chụp ảnh, ghi và phát lại thao tác cùng danh sách bản ghi.
 
 ### Mở Hay Day qua USB với hình rõ hơn
 
@@ -44,19 +44,16 @@ Giao diện chính hiển thị kết nối điện thoại, **Số lượt**, *
 - Mở bản ghi bán hàng đã thử thành công rồi bấm **Lưu mẫu bán**. Mẫu giữ đúng thứ tự các bước, kích thước màn hình và thời gian chờ đã ghi.
 - Đưa game về màn hình ban đầu của mẫu rồi bấm **Chạy mẫu bán**. Mẫu vẫn giữ nguyên khi dùng bản ghi khác để cào lúa.
 
-## Cào lúa
+## Cào và gieo lúa riêng
 
-1. Ghi một bản cào lúa có ít nhất một bước **Kéo**. Bắt đầu với danh sách trống để tool lưu thêm khung ruộng lúc bật ghi. Dừng ghi rồi bấm **Công cụ → Lưu mẫu cào lúa**.
-2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi rồi bấm **Cào lúa**. Với mẫu có khung ruộng, tool đối chiếu ảnh hiện tại trước khi phát lại. Anh có thể mở bản ghi cũ để lưu mẫu, khi đó tự căn khung ruộng trước khi chạy. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng giữa chừng.
+- **Cào lúa** nhận diện lúa chín, cào và kiểm tra các dải còn sót. Có thể bật **Thử cào 2 ngón** trước khi bấm.
+- **Gieo lúa** nhận diện đất trống và kiểm tra mạ sau khi gieo. Nếu ruộng vẫn ở cùng khung với lượt cào vừa xác nhận, tool có thể dùng lại mốc ruộng. Có thể dùng nút này sau khi cào bằng tay.
 
-**Cào lúa** và **Bot cào · trồng · bán** gửi đường kéo trực tiếp tới điện thoại, nên vẫn dùng được chuột Windows trong lúc bot chạy. Dùng bộ scrcpy 5.0.1 đã giải nén đầy đủ, có tệp `scrcpy-server` cạnh `scrcpy.exe`.
+Mở scrcpy ở màn hình ngang và đưa ruộng cần xử lý vào khung. Hai nút tự động gửi đường kéo trực tiếp tới điện thoại. Dùng bộ scrcpy 5.0.1 đã giải nén đầy đủ, có tệp `scrcpy-server` cạnh `scrcpy.exe`. Bấm **Dừng** hoặc **Ctrl + Alt + R** để dừng.
 
-## Bot cào · trồng · bán
+Log hai bước nằm trong `%LOCALAPPDATA%\HayDay-Adb-Test`, lần lượt là `harvest-latest.log` và `plant-latest.log`.
 
-Mở khung có ruộng lúa chín trong cửa sổ scrcpy ngang. Bấm **Cào · gieo** để bot dừng sau khi xác nhận mạ và kiểm tra đất còn trống.
+## Cào theo mẫu
 
-Để bán tiếp, đưa quầy của anh vào cùng khung hình ngay từ đầu rồi dùng **Bot cào · trồng · bán**. Sau khi gieo, tool chỉ bấm mở quầy khi đối chiếu được quầy gần vị trí trên ảnh đầu lượt. Nếu chưa xác nhận được, anh có thể mở quầy bằng tay và bấm nút bán.
-
-Để thử cào hai dải ruộng cùng lúc, bật **Thử cào 2 ngón** trước khi bấm **Bot cào · trồng · bán**. Bot thử hai ngón một lần trên cụm đủ rộng và cào bù bằng một ngón. Nếu lượt thử làm đổi mức zoom, đưa ruộng về góc cũ rồi tắt tùy chọn trước khi chạy lại.
-
-Khung ruộng có thể thay đổi giữa các lần chạy. Bot xử lý phần ruộng đang nhìn thấy và cần thấy quầy để chuyển sang bán. Có thể dừng bằng **Ctrl + Alt + R**.
+1. Ghi một bản có ít nhất một bước **Kéo** rồi bấm **Lưu mẫu cào lúa** trong mục **Công cụ**.
+2. Khi lúa chín, đưa ruộng về vị trí và mức zoom lúc ghi, rồi bấm **Cào theo mẫu** trong mục **Công cụ**.
