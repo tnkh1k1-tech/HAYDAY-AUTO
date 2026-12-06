@@ -377,6 +377,19 @@ internal static class FarmPlantingVision
         return soil >= 14;
     }
 
+    public static Point[] PlantingStarts(FarmFrame frame, FarmPlantingPlan plan, bool preferMarkedPlot)
+    {
+        if (!preferMarkedPlot) return plan.Starts;
+
+        // Center of the marked diamond, scaled from the reference game viewport.
+        var marked = new Point((int)Math.Round(frame.Size.Width * 633.0 / 1031),
+            (int)Math.Round(frame.Size.Height * 292.0 / 472));
+        if (!plan.Areas.Any(area => area.Contains(marked)) || !IsPlantingTarget(frame, marked))
+            return plan.Starts;
+
+        return new[] { marked }.Concat(plan.Starts.Where(point => point != marked)).ToArray();
+    }
+
     public static Point[] BuildPlantingPath(Point seed, Point selectedPlot, Point[] sweep)
     {
         // The first motion drops the seed on the plot that opened the picker. Repeat the point to hold it for one extra interval.

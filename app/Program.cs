@@ -147,7 +147,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v98";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v99";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -894,7 +894,7 @@ internal sealed class TapWindow : Form
         try
         {
             var pace = logFile == "sale-latest.log" ? " · nhịp bán ×" + saleReadPace : "";
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V98 · " + name + pace, logFile);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V99 · " + name + pace, logFile);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -2235,7 +2235,7 @@ internal sealed class TapWindow : Form
         for (var pass = 0; pass < 4; pass++)
         {
             var (seedPoint, selectedPlot, pickerOffset, pickerFrame, pickerArea) =
-                await FindWheatSeed(serial, phone, plan, seed, empty, token);
+                await FindWheatSeed(serial, phone, plan, seed, empty, token, preferMarkedPlot: pass == 0);
             var sweep = plan.Sweep;
             if (!pickerOffset.IsEmpty)
             {
@@ -2326,12 +2326,13 @@ internal sealed class TapWindow : Form
     }
 
     private async Task<(Point Seed, Point SelectedPlot, Point Offset, FarmFrame Frame, Rectangle PickerArea)> FindWheatSeed(
-        string serial, Size phone, FarmPlantingPlan plan, FarmFrame seed, FarmFrame empty, CancellationToken token)
+        string serial, Size phone, FarmPlantingPlan plan, FarmFrame seed, FarmFrame empty, CancellationToken token,
+        bool preferMarkedPlot)
     {
         var frame = empty;
         Point? offset = Point.Empty;
         var pageChanges = 0;
-        foreach (var selected in plan.Starts)
+        foreach (var selected in FarmPlantingVision.PlantingStarts(empty, plan, preferMarkedPlot))
         {
             if (!offset.HasValue) break;
             var currentSelection = FarmViewAlignment.Move(selected, offset.Value);
