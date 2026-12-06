@@ -76,7 +76,7 @@ internal static partial class Adb
                 {
                     try
                     {
-                        var path = process.MainModule.FileName;
+                        var path = process.MainModule?.FileName;
                         if (File.Exists(path)) return path;
                     }
                     catch (InvalidOperationException) { }

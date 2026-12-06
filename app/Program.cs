@@ -149,7 +149,7 @@ internal sealed class TapWindow : Form
 
     public TapWindow()
     {
-        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v90";
+        Text = "Hay Day - Kiểm thử thao tác qua scrcpy v91";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(900, 500);
         MinimumSize = new Size(730, 430);
@@ -847,8 +847,18 @@ internal sealed class TapWindow : Form
         {
             triedSaleTapSession = true;
             var setup = Stopwatch.StartNew();
-            saleTapSession = await Adb.TapSession.TryOpen(serial, token,
-                preferScrcpyTouch: preferScrcpySaleTouch && saleRawCaptureDevice == serial);
+            try
+            {
+                saleTapSession = await Adb.TapSession.TryOpen(serial, token,
+                    preferScrcpyTouch: preferScrcpySaleTouch && saleRawCaptureDevice == serial);
+            }
+            catch (NullReferenceException error)
+            {
+                // The optional session is only being prepared here. No tap has been sent yet.
+                token.ThrowIfCancellationRequested();
+                saleLog?.Write("Không mở được phiên chạm nhanh · " + error, setup);
+                saleTapSession = null;
+            }
             var transport = saleTapSession?.UsesScrcpyTouch == true ? "Mở kênh cảm ứng scrcpy qua USB" :
                 saleTapSession?.UsesInputService == true ? "Mở phiên ADB · cmd input" :
                 saleTapSession != null ? "Mở phiên ADB · input" : "Dùng lệnh ADB riêng";
@@ -895,7 +905,7 @@ internal sealed class TapWindow : Form
         var elapsed = Stopwatch.StartNew();
         try
         {
-            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V90 · " + name + " · nhịp bán ×" + saleReadPace);
+            saleLog = SaleRunLog.TryStart(BotTemplateFolder, "V91 · " + name + " · nhịp bán ×" + saleReadPace);
             var serial = Device;
             if (await Adb.IsUsbDevice(serial, token))
             {
@@ -930,7 +940,7 @@ internal sealed class TapWindow : Form
         }
         catch (Exception error)
         {
-            saleLog?.Write("Dừng ở bước đang chạy · " + error.GetType().Name + " · " + error.Message);
+            saleLog?.Write("Dừng ở bước đang chạy · " + error);
             throw;
         }
         finally
@@ -1137,8 +1147,11 @@ internal sealed class TapWindow : Form
         }
         catch (Exception error)
         {
-            if (!closing) status.Text = Progress() + error.Message;
-            saleLog?.Write("Lượt bán dừng vì lỗi · " + error.GetType().Name);
+            if (!closing)
+                status.Text = Progress() + (error is NullReferenceException && saleLog != null
+                    ? "Tool gặp lỗi khi bán. Chi tiết đã ghi vào sale-latest.log."
+                    : error.Message);
+            saleLog?.Write("Lượt bán dừng vì lỗi · " + error);
         }
         finally
         {
